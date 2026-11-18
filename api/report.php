@@ -137,6 +137,64 @@ function generateDailyNarrativeReport($pdo, $targetDate, $userId) {
         $activeTendersCount = (int)$pdo->query("SELECT COUNT(*) FROM bidding_tenders WHERE status = 'open' AND is_archived = 0")->fetchColumn();
     } catch (Throwable $t) {}
 
+    // 6. System Graph Data: Stock Movement Trends (7 Days)
+    $movementTrend = [];
+    try {
+        $sevenDaysAgo = date('Y-m-d', strtotime('-6 days', strtotime($targetDate)));
+        $stmtTrend = $pdo->prepare("
+            SELECT 
+                DATE(created_at) as tx_date,
+                COALESCE(SUM(CASE WHEN transaction_type = 'receiving' THEN quantity ELSE 0 END), 0) as received,
+                COALESCE(SUM(CASE WHEN transaction_type = 'issuance' THEN quantity ELSE 0 END), 0) as issued
+            FROM inventory_transactions
+            WHERE DATE(created_at) >= ? AND DATE(created_at) <= ?
+            GROUP BY DATE(created_at)
+            ORDER BY tx_date ASC
+        ");
+        $stmtTrend->execute([$sevenDaysAgo, $targetDate]);
+        $movementTrend = $stmtTrend->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $t) {
+        $movementTrend = [];
+    }
+
+    // 7. System Graph Data: Inventory Category Breakdown
+    $categoryDistribution = [];
+    try {
+        $stmtCat = $pdo->query("
+            SELECT 
+                COALESCE(NULLIF(TRIM(category), ''), 'General') as category_name,
+                COUNT(*) as item_count,
+                COALESCE(SUM(current_stock), 0) as total_units,
+                COALESCE(SUM(current_stock * unit_price), 0) as total_value
+            FROM products
+            WHERE is_archived = false
+            GROUP BY category
+            ORDER BY total_value DESC
+            LIMIT 5
+        ");
+        $categoryDistribution = $stmtCat->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $t) {
+        $categoryDistribution = [];
+    }
+
+    // 8. System Graph Data: Purchase Orders Commitment by Status
+    $poDistribution = [];
+    try {
+        $stmtPODist = $pdo->query("
+            SELECT 
+                status,
+                COUNT(*) as count,
+                COALESCE(SUM(total_amount), 0) as total_amount
+            FROM purchase_orders
+            WHERE is_archived = false
+            GROUP BY status
+            ORDER BY total_amount DESC
+        ");
+        $poDistribution = $stmtPODist->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $t) {
+        $poDistribution = [];
+    }
+
     // ── Build Synthesized Daily Narrative Paragraphs ────────────────────────
 
     // Executive Summary
@@ -296,6 +354,11 @@ function generateDailyNarrativeReport($pdo, $targetDate, $userId) {
             'shipments_count' => $shipmentCount,
             'low_stock_count' => $lowStockCount,
             'out_of_stock_count' => $outOfStockCount
+        ],
+        'graph_data' => [
+            'movement_trend' => $movementTrend,
+            'category_distribution' => $categoryDistribution,
+            'po_distribution' => $poDistribution
         ]
     ];
 }

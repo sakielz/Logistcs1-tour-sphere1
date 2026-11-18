@@ -63,6 +63,9 @@ $tables = [
     'purchase_requisitions' => ['label' => 'Requisitions',       'icon' => 'fa-clipboard-list',  'name_field' => 'pr_number',       'identifier' => 'pr_number',         'module' => 'Procurement',     'color' => '#EC4899'],
     'procurement_contracts' => ['label' => 'Contracts',          'icon' => 'fa-file-signature',  'name_field' => 'contract_number', 'identifier' => 'contract_number',   'module' => 'Procurement',     'color' => '#7C3AED'],
     'documents'             => ['label' => 'Documents',          'icon' => 'fa-file-alt',        'name_field' => 'document_number', 'identifier' => 'document_number',   'module' => 'Logistics',       'color' => '#DC2626'],
+    'bidding_tenders'       => ['label' => 'Bidding Tenders',    'icon' => 'fa-gavel',           'name_field' => 'title',           'identifier' => 'tender_code',       'module' => 'Procurement',     'color' => '#2563EB'],
+    'operational_supply_requests' => ['label' => 'Fleet & Tour Supply Requests', 'icon' => 'fa-boxes-packing', 'name_field' => 'item_name', 'identifier' => 'request_code', 'module' => 'Operations SCM', 'color' => '#7C3AED'],
+    'corporate_interdepartmental_requests' => ['label' => 'Corporate Requisitions', 'icon' => 'fa-handshake', 'name_field' => 'title', 'identifier' => 'request_code', 'module' => 'Corporate Administration', 'color' => '#059669'],
 ];
 
 // Use the registry keys as the whitelist — never let them get out of sync
@@ -500,7 +503,7 @@ function getRecordName(array $record, ?string $tableName, array $tables): string
         if (!empty($record[$f])) return (string)$record[$f];
     }
     $fallbacks = ['full_name','company_name','product_name','name','po_number','shipment_id',
-                  'pr_number','contract_number','document_number','username','title','sku'];
+                  'pr_number','contract_number','document_number','username','title','sku','item_name'];
     foreach ($fallbacks as $f) {
         if (!empty($record[$f])) return (string)$record[$f];
     }

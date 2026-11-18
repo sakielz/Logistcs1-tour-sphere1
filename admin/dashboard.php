@@ -35,6 +35,13 @@ if ($dashboardDebug) {
     requireAuth();
 }
 
+// Route suppliers to their Needed Supplies Portal dashboard
+$currentUserRole = strtolower(trim($_SESSION['role'] ?? ''));
+if ($currentUserRole === 'supplier') {
+    require __DIR__ . '/vendor-portal.php';
+    exit();
+}
+
 // Define color constants if not already defined
 if (!defined('COLOR_PRIMARY')) define('COLOR_PRIMARY', '#2F80ED');
 if (!defined('COLOR_SECONDARY')) define('COLOR_SECONDARY', '#56CCF2');
@@ -627,9 +634,9 @@ $theme = $stmt->fetch()['setting_value'] ?? 'light';
             <i class="fas fa-user-plus"></i>
             <span>Add User</span>
         </a>
-        <a href="warehouses.php?action=create" class="quick-action-btn">
+        <a href="warehouses.php" class="quick-action-btn">
             <i class="fas fa-warehouse"></i>
-            <span>Add Warehouse</span>
+            <span>Warehouses</span>
         </a>
         <a href="inventory.php?action=create" class="quick-action-btn">
             <i class="fas fa-box"></i>

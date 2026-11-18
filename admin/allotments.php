@@ -13,11 +13,11 @@
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/auth.php';
-require_once __DIR__ . '/../includes/tour_ops.php';
 
-$pdo = tourOpsBoot('allotments.php');
-$suppliers = tsSuppliers($pdo);
-$supplierMap = tsSupplierMap($suppliers);
+// Module Disabled per system requirements
+$_SESSION['error'] = 'Notice: Service Contracting & Allotment Management (allotments.php) has been disabled.';
+header('Location: dashboard.php');
+exit();
 
 // ============================================================================
 // POST Actions

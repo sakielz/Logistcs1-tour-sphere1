@@ -20,11 +20,40 @@ $showProcurement = isset($visibility['show_procurement']) ? $visibility['show_pr
 $showSuppliers = isset($visibility['show_suppliers']) ? $visibility['show_suppliers'] : true;
 $showPurchaseOrders = isset($visibility['show_purchase_orders']) ? $visibility['show_purchase_orders'] : true;
 $showLogistics = isset($visibility['show_logistics']) ? $visibility['show_logistics'] : true;
-$showTourOperations = isset($visibility['show_tour_operations']) ? $visibility['show_tour_operations'] : true;
+$showTourOperations = false; // Tour Operations modules disabled per requirements
 
 // Role-based visibility adjustments
 $currentUserRole = strtolower(trim($_SESSION['role'] ?? ''));
-if ($currentUserRole === 'supplier') {
+$normalizedRole = str_replace([' ', '-'], '_', $currentUserRole);
+
+if (in_array($normalizedRole, ['inventory_clerk', 'invetory_clerk'])) {
+    // Inventory Clerk: Only Dashboard, Inventory Module, Analytics, System (no 2FA)
+    $showWarehousing = false;
+    $showInventory = true;
+    $showProcurement = false;
+    $showSuppliers = false;
+    $showPurchaseOrders = false;
+    $showLogistics = false;
+    $showTourOperations = false;
+} elseif ($normalizedRole === 'warehouse_manager') {
+    // Warehouse Manager: Only Dashboard, Warehouse Module, Analytics, System (no 2FA)
+    $showWarehousing = true;
+    $showInventory = false;
+    $showProcurement = false;
+    $showSuppliers = false;
+    $showPurchaseOrders = false;
+    $showLogistics = false;
+    $showTourOperations = false;
+} elseif ($normalizedRole === 'procurement_officer') {
+    // Procurement Officer: Only Dashboard, Procurement Module, Purchase Order Module, Analytics, System (no 2FA)
+    $showWarehousing = false;
+    $showInventory = false;
+    $showProcurement = true;
+    $showSuppliers = false;
+    $showPurchaseOrders = true;
+    $showLogistics = false;
+    $showTourOperations = false;
+} elseif ($normalizedRole === 'supplier') {
     $showWarehousing = false;
     $showInventory = false;
     $showProcurement = false;
@@ -205,6 +234,49 @@ $currentPage = basename($_SERVER['PHP_SELF']);
                 ?>
             </a>
             
+            <a href="bidding.php" class="nav-item <?php echo $currentPage === 'bidding.php' ? 'active' : ''; ?>">
+                <i class="fas fa-gavel"></i> Freight Bidding &amp; Sourcing
+                <?php
+                try {
+                    $stmt = $pdo->query("SELECT COUNT(*) as count FROM bidding_tenders WHERE status = 'open' AND is_archived = 0");
+                    $bCount = $stmt->fetch(PDO::FETCH_ASSOC)['count'] ?? 0;
+                    if ($bCount > 0): ?>
+                    <span class="badge" style="background: var(--primary);"><?php echo $bCount; ?></span>
+                    <?php endif;
+                } catch (Exception $e) {}
+                ?>
+            </a>
+            
+            <?php if ($currentUserRole === 'admin' || $currentUserRole === 'super_admin'): ?>
+            <a href="admin-sourcing.php" class="nav-item <?php echo $currentPage === 'admin-sourcing.php' ? 'active' : ''; ?>">
+                <i class="fas fa-bullhorn"></i> Post Needed Supplies
+            </a>
+            <a href="operational-supply-requests.php" class="nav-item <?php echo $currentPage === 'operational-supply-requests.php' ? 'active' : ''; ?>">
+                <i class="fas fa-boxes-packing"></i> Fleet &amp; Tour Supply Requests
+                <?php
+                try {
+                    $stmt = $pdo->query("SELECT COUNT(*) as count FROM operational_supply_requests WHERE status = 'pending' AND is_archived = 0");
+                    $pCount = (int)($stmt->fetch(PDO::FETCH_ASSOC)['count'] ?? 0);
+                    if ($pCount > 0): ?>
+                    <span class="badge" style="background: #2563EB;"><?php echo $pCount; ?></span>
+                    <?php endif;
+                } catch (Exception $e) {}
+                ?>
+            </a>
+            <a href="corporate-requisitions.php" class="nav-item <?php echo $currentPage === 'corporate-requisitions.php' ? 'active' : ''; ?>">
+                <i class="fas fa-handshake"></i> Corporate Requisitions (Finance &amp; Admin)
+                <?php
+                try {
+                    $stmt = $pdo->query("SELECT COUNT(*) as count FROM corporate_interdepartmental_requests WHERE status = 'pending' AND is_archived = 0");
+                    $cCount = (int)($stmt->fetch(PDO::FETCH_ASSOC)['count'] ?? 0);
+                    if ($cCount > 0): ?>
+                    <span class="badge" style="background: #059669;"><?php echo $cCount; ?></span>
+                    <?php endif;
+                } catch (Exception $e) {}
+                ?>
+            </a>
+            <?php endif; ?>
+            
             <a href="contracts.php" class="nav-item <?php echo $currentPage === 'contracts.php' ? 'active' : ''; ?>">
                 <i class="fas fa-file-signature"></i> Contract Terms Tracking
                 <?php
@@ -277,8 +349,8 @@ $currentPage = basename($_SERVER['PHP_SELF']);
             <span class="collapse-icon"><i class="fas fa-chevron-down"></i></span>
         </div>
         <div class="nav-items">
-            <a href="documents.php" class="nav-item <?php echo $currentPage === 'documents.php' ? 'active' : ''; ?>">
-                <i class="fas fa-file-alt"></i> Documents &amp; Rate Sheets
+            <a href="bidding.php" class="nav-item <?php echo $currentPage === 'bidding.php' ? 'active' : ''; ?>">
+                <i class="fas fa-gavel"></i> Freight Tenders &amp; Bids
             </a>
         </div>
     </div>
@@ -417,9 +489,11 @@ $currentPage = basename($_SERVER['PHP_SELF']);
                 } catch (Exception $e) {}
                 ?>
             </a>
+            <?php if (isAdmin()): ?>
             <a href="logs.php" class="nav-item <?php echo $currentPage === 'logs.php' ? 'active' : ''; ?>">
                 <i class="fas fa-history"></i> Audit Logs
             </a>
+            <?php endif; ?>
         </div>
     </div>
     <?php endif; ?>
@@ -452,10 +526,10 @@ $currentPage = basename($_SERVER['PHP_SELF']);
             <a href="settings.php" class="nav-item <?php echo $currentPage === 'settings.php' ? 'active' : ''; ?>">
                 <i class="fas fa-cog"></i> Settings
             </a>
-            <?php endif; ?>
             <a href="security.php" class="nav-item <?php echo $currentPage === 'security.php' ? 'active' : ''; ?>">
                 <i class="fas fa-shield-alt"></i> Account Security & 2FA
             </a>
+            <?php endif; ?>
             <a href="../logout.php" class="nav-item" onclick="return confirm('Are you sure you want to logout?');">
                 <i class="fas fa-sign-out-alt"></i> Logout
             </a>
@@ -471,24 +545,36 @@ $currentPage = basename($_SERVER['PHP_SELF']);
                 <i class="fas fa-chevron-down" style="font-size: 11px; margin-left: auto;"></i>
             </button>
             <div class="dropdown-content" id="quickCreateDropdown">
+                <?php if ($showPurchaseOrders): ?>
                 <a href="purchase-orders.php?action=create">
                     <i class="fas fa-file-invoice"></i> Purchase Order
                 </a>
+                <?php endif; ?>
+                <?php if ($showProcurement): ?>
                 <a href="requisitions.php?action=create">
                     <i class="fas fa-clipboard-list"></i> Requisition
                 </a>
+                <?php endif; ?>
+                <?php if ($showInventory): ?>
                 <a href="inventory.php?action=create">
                     <i class="fas fa-box"></i> Product
                 </a>
+                <?php endif; ?>
+                <?php if ($showSuppliers): ?>
                 <a href="suppliers.php?action=create">
                     <i class="fas fa-truck"></i> Supplier
                 </a>
+                <?php endif; ?>
+                <?php if ($showWarehousing): ?>
                 <a href="warehouses.php?action=create">
                     <i class="fas fa-warehouse"></i> Warehouse
                 </a>
+                <?php endif; ?>
+                <?php if ($showLogistics): ?>
                 <a href="shipments.php?action=create">
                     <i class="fas fa-ship"></i> Shipment
                 </a>
+                <?php endif; ?>
             </div>
         </div>
     </div>

@@ -13,9 +13,11 @@
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/auth.php';
-require_once __DIR__ . '/../includes/tour_ops.php';
 
-$pdo = tourOpsBoot('asset-tracking.php');
+// Module Disabled per system requirements
+$_SESSION['error'] = 'Notice: Asset Lifecycle & Tracking (asset-tracking.php) has been disabled.';
+header('Location: dashboard.php');
+exit();
 
 // ============================================================================
 // POST Actions

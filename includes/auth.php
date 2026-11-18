@@ -55,9 +55,6 @@ if (!defined('ROLE_PAGE_MAP')) {
             'bidding.php',
             'shipments.php',
             'documents.php',
-            'demand-forecast.php',
-            'quality-returns.php',
-            'allotments.php',
             'reports.php',
         ],
 
@@ -65,8 +62,6 @@ if (!defined('ROLE_PAGE_MAP')) {
             'dashboard.php',
             'inventory.php',
             'stock-movements.php',
-            'fleet-parts.php',
-            'tour-kits.php',
             'reports.php',
         ],
 
@@ -77,6 +72,7 @@ if (!defined('ROLE_PAGE_MAP')) {
 
         'supplier' => [
             'dashboard.php',
+            'vendor-portal.php',
             'bidding.php',
             'documents.php',
         ],

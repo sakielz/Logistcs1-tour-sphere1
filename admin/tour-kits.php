@@ -13,13 +13,11 @@
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/auth.php';
-require_once __DIR__ . '/../includes/tour_ops.php';
 
-$pdo = tourOpsBoot('tour-kits.php');
-$products = tsProducts($pdo);
-$productMap = tsProductMap($products);
-$warehouses = tsWarehouses($pdo);
-$warehouseMap = tsWarehouseMap($warehouses);
+// Module Disabled per system requirements
+$_SESSION['error'] = 'Notice: Tour Kit & Merchandise Kitting (tour-kits.php) has been disabled.';
+header('Location: dashboard.php');
+exit();
 
 // ============================================================================
 // POST Actions

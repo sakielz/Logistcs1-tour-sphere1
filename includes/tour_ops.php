@@ -981,11 +981,7 @@ function tsWarehouseMap(array $warehouses): array
  */
 function tourOpsBoot(string $page): PDO
 {
-    global $pdo;
-    requireAuth(tourOpsRolesFor($page));
-    if (!$pdo instanceof PDO) {
-        throw new RuntimeException('Database connection unavailable.');
-    }
-    tourOpsEnsureSchema($pdo);
-    return $pdo;
+    $_SESSION['error'] = 'Notice: The requested module (' . htmlspecialchars($page) . ') has been disabled.';
+    header('Location: dashboard.php');
+    exit();
 }

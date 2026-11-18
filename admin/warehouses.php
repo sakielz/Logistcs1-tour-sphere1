@@ -20,53 +20,11 @@ $action = isset($_GET['action']) ? $_GET['action'] : 'list';
 // Get theme setting
 $theme = getTheme();
 
-// Create Warehouse
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'create') {
-    $warehouse_code = isset($_POST['warehouse_code']) ? trim($_POST['warehouse_code']) : '';
-    $name = isset($_POST['name']) ? trim($_POST['name']) : '';
-    $location = isset($_POST['location']) ? trim($_POST['location']) : '';
-    $groupName = trim((string)($_POST['group_name'] ?? ''));
-    $capacity = isset($_POST['capacity']) ? (int)$_POST['capacity'] : 0;
-    $type = isset($_POST['type']) ? $_POST['type'] : 'standard';
-    
-    $errors = [];
-    if (empty($warehouse_code)) $errors[] = 'Warehouse code is required';
-    if (empty($name)) $errors[] = 'Warehouse name is required';
-    if ($groupName === '') $errors[] = 'Group or department is required';
-    
-    if (empty($errors)) {
-        try {
-            $pdo->beginTransaction();
-            $groupStmt = $pdo->prepare('SELECT id FROM inventory_groups WHERE LOWER(group_name) = LOWER(?)');
-            $groupStmt->execute([$groupName]);
-            $groupId = $groupStmt->fetchColumn();
-            if (!$groupId) {
-                $groupStmt = $pdo->prepare('INSERT INTO inventory_groups (group_name) VALUES (?)');
-                $groupStmt->execute([$groupName]);
-                $groupStmt = $pdo->prepare('SELECT id FROM inventory_groups WHERE LOWER(group_name) = LOWER(?)');
-                $groupStmt->execute([$groupName]);
-                $groupId = $groupStmt->fetchColumn();
-            }
-            $assignedStmt = $pdo->prepare('SELECT id FROM warehouses WHERE group_id = ? AND is_archived = 0 LIMIT 1');
-            $assignedStmt->execute([$groupId]);
-            if ($assignedStmt->fetchColumn()) throw new RuntimeException('This group already has a dedicated warehouse.');
-            $stmt = $pdo->prepare("INSERT INTO warehouses (warehouse_code, name, location, capacity, group_id, type, status) VALUES (?, ?, ?, ?, ?, ?, 'active')");
-            $stmt->execute([$warehouse_code, $name, $location, $capacity, $groupId, $type]);
-            $pdo->commit();
-            logAudit($_SESSION['user_id'], 'create_warehouse', 'warehouse', "Created warehouse: $name");
-            $_SESSION['success'] = "Warehouse created successfully!";
-            header('Location: warehouses.php');
-            exit();
-        } catch (PDOException $e) {
-            if ($pdo->inTransaction()) $pdo->rollBack();
-            $error = "Error creating warehouse: " . $e->getMessage();
-        } catch (Throwable $e) {
-            if ($pdo->inTransaction()) $pdo->rollBack();
-            $error = "Error creating warehouse: " . $e->getMessage();
-        }
-    } else {
-        $error = implode('<br>', $errors);
-    }
+// Create Warehouse (Disabled per requirements)
+if ($action === 'create') {
+    $_SESSION['error'] = 'Adding new warehouses has been disabled. Warehouse facilities are managed as fixed network nodes.';
+    header('Location: warehouses.php');
+    exit();
 }
 
 // Update Warehouse
@@ -186,6 +144,27 @@ try {
 } catch (PDOException $e) {
     $warehouses = [];
     $error = "Error fetching warehouses: " . $e->getMessage();
+}
+
+// Fetch items stored in each warehouse
+$warehouseItems = [];
+$allStoredItems = [];
+try {
+    $itemStmt = $pdo->query("SELECT wi.warehouse_id, wi.product_id, wi.quantity, wi.bin_number, 
+                                    p.product_name, p.sku, p.category, p.unit_price, p.unit_of_measure,
+                                    w.name as warehouse_name, w.warehouse_code
+                             FROM warehouse_inventory wi
+                             JOIN products p ON p.id = wi.product_id
+                             JOIN warehouses w ON w.id = wi.warehouse_id
+                             WHERE wi.quantity > 0 AND p.is_archived = 0
+                             ORDER BY w.name ASC, wi.quantity DESC");
+    while ($row = $itemStmt->fetch(PDO::FETCH_ASSOC)) {
+        $warehouseItems[$row['warehouse_id']][] = $row;
+        $allStoredItems[] = $row;
+    }
+} catch (Exception $e) {
+    $warehouseItems = [];
+    $allStoredItems = [];
 }
 
 // Get warehouse for edit
@@ -612,8 +591,8 @@ try {
                     <p>Manage your warehouse facilities and zones</p>
                 </div>
                 <div class="top-bar-actions">
-                    <button class="btn btn-primary" onclick="openCreateModal()">
-                        <i class="fas fa-plus"></i> Add Warehouse
+                    <button class="btn btn-primary" onclick="openAllStoredItemsModal()">
+                        <i class="fas fa-boxes-stacked"></i> Stored Items (<?php echo count($allStoredItems); ?>)
                     </button>
                     <a href="warehouse-zones.php" class="btn btn-success">
                         <i class="fas fa-layer-group"></i> Zone Management
@@ -675,7 +654,7 @@ try {
                                 <th>Storage_Capacity</th>
                                 <th>Current_Stock_Levels</th>
                                 <th>Storage Bins</th>
-                                <th>Products</th>
+                                <th>Stored Items</th>
                                 <th>Type</th>
                                 <th>Status</th>
                                 <th>Actions</th>
@@ -710,7 +689,48 @@ try {
                                             <i class="fas fa-cubes"></i> <?php echo number_format($warehouse['bin_count'] ?? 0); ?> Bins
                                         </a>
                                     </td>
-                                    <td><?php echo number_format($warehouse['stocked_products']); ?> items</td>
+                                    <td>
+                                        <?php 
+                                        $items = $warehouseItems[$warehouse['id']] ?? []; 
+                                        if (!empty($items)): 
+                                        ?>
+                                            <div class="stored-items-wrap" style="min-width: 220px; max-width: 320px;">
+                                                <ul class="stored-items-list" style="list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px;">
+                                                    <?php 
+                                                    $displayLimit = 3;
+                                                    $shownItems = array_slice($items, 0, $displayLimit);
+                                                    foreach ($shownItems as $item): 
+                                                    ?>
+                                                    <li style="display: flex; justify-content: space-between; align-items: center; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; gap: 8px;">
+                                                        <div style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                                                            <strong style="color: var(--text); display: block; overflow: hidden; text-overflow: ellipsis;" title="<?php echo htmlspecialchars($item['product_name']); ?>">
+                                                                <i class="fas fa-box" style="font-size: 10px; color: var(--primary); margin-right: 3px;"></i><?php echo htmlspecialchars($item['product_name']); ?>
+                                                            </strong>
+                                                            <span style="font-size: 10px; color: var(--secondary-text); font-family: monospace;">
+                                                                <?php echo htmlspecialchars($item['sku']); ?>
+                                                                <?php if (!empty($item['bin_number'])): ?>
+                                                                    &bull; Bin: <?php echo htmlspecialchars($item['bin_number']); ?>
+                                                                <?php endif; ?>
+                                                            </span>
+                                                        </div>
+                                                        <span class="badge" style="background: #EFF6FF; color: #1D4ED8; font-size: 11px; font-weight: 700; white-space: nowrap; flex-shrink: 0;">
+                                                            <?php echo number_format($item['quantity']); ?> <?php echo htmlspecialchars($item['unit_of_measure'] ?? 'pcs'); ?>
+                                                        </span>
+                                                    </li>
+                                                    <?php endforeach; ?>
+                                                </ul>
+                                                <?php if (count($items) > $displayLimit): ?>
+                                                    <button type="button" class="btn btn-outline btn-sm" style="width: 100%; margin-top: 4px; font-size: 11px; padding: 2px 6px; justify-content: center;" onclick="viewWarehouseItems(<?php echo $warehouse['id']; ?>, '<?php echo htmlspecialchars($warehouse['name'], ENT_QUOTES); ?>')">
+                                                        <i class="fas fa-list"></i> View all <?php echo count($items); ?> items
+                                                    </button>
+                                                <?php endif; ?>
+                                            </div>
+                                        <?php else: ?>
+                                            <div style="color: var(--secondary-text); font-size: 12px; font-style: italic;">
+                                                <i class="fas fa-inbox" style="opacity: 0.5; margin-right: 4px;"></i> No items stored
+                                            </div>
+                                        <?php endif; ?>
+                                    </td>
                                     <td>
                                         <span class="warehouse-type-badge <?php echo $warehouse['type']; ?>">
                                             <?php echo ucfirst(str_replace('_', ' ', $warehouse['type'])); ?>
@@ -775,105 +795,210 @@ try {
         </main>
     </div>
     
-    <!-- Create/Edit Modal -->
-    <?php if ($action === 'create' || $editWarehouse): ?>
+    <!-- Edit Warehouse Modal -->
+    <?php if ($editWarehouse): ?>
     <div class="modal-overlay" style="display: flex;" id="warehouseModal">
         <div class="modal">
             <h3>
-                <i class="fas fa-<?php echo $editWarehouse ? 'edit' : 'warehouse'; ?>" style="color: var(--primary);"></i>
-                <?php echo $editWarehouse ? 'Edit Warehouse' : 'Add New Warehouse'; ?>
-                <button type="button" class="close-modal" onclick="closeCreateModal()">&times;</button>
+                <i class="fas fa-edit" style="color: var(--primary);"></i>
+                Edit Warehouse
+                <button type="button" class="close-modal" onclick="closeEditModal()">&times;</button>
             </h3>
-            <form method="POST" action="warehouses.php?action=<?php echo $editWarehouse ? 'edit' : 'create'; ?>">
-                <?php if ($editWarehouse): ?>
+            <form method="POST" action="warehouses.php?action=edit">
                 <input type="hidden" name="id" value="<?php echo $editWarehouse['id']; ?>">
-                <?php endif; ?>
                 
                 <div class="form-group">
                     <label>Warehouse Code *</label>
                     <input type="text" name="warehouse_code" required 
-                           value="<?php echo isset($editWarehouse['warehouse_code']) ? htmlspecialchars($editWarehouse['warehouse_code']) : 'WH-' . date('Ymd') . '-' . str_pad(mt_rand(1, 99), 2, '0', STR_PAD_LEFT); ?>"
+                           value="<?php echo htmlspecialchars($editWarehouse['warehouse_code']); ?>"
                            placeholder="e.g., WH-001">
                 </div>
                 
                 <div class="form-group">
                     <label>Warehouse Name *</label>
                     <input type="text" name="name" required 
-                           value="<?php echo isset($editWarehouse['name']) ? htmlspecialchars($editWarehouse['name']) : ''; ?>"
+                           value="<?php echo htmlspecialchars($editWarehouse['name']); ?>"
                            placeholder="e.g., Main Distribution Center">
                 </div>
 
                 <div class="form-group">
                     <label>Group / Department *</label>
                     <input type="text" name="group_name" required maxlength="150"
-                           value="<?php echo isset($editWarehouse['group_name']) ? htmlspecialchars($editWarehouse['group_name']) : htmlspecialchars($groupName ?? ''); ?>"
+                           value="<?php echo htmlspecialchars($editWarehouse['group_name'] ?? ''); ?>"
                            placeholder="e.g., Tours, Maintenance, Administration">
                 </div>
                 
                 <div class="form-group">
                     <label>Location</label>
                     <input type="text" name="location" 
-                           value="<?php echo isset($editWarehouse['location']) ? htmlspecialchars($editWarehouse['location']) : ''; ?>"
+                           value="<?php echo htmlspecialchars($editWarehouse['location'] ?? ''); ?>"
                            placeholder="e.g., 123 Logistics Ave, City">
                 </div>
                 
                 <div class="form-group">
                     <label>Capacity (units)</label>
                     <input type="number" name="capacity" 
-                           value="<?php echo isset($editWarehouse['capacity']) ? $editWarehouse['capacity'] : ''; ?>"
+                           value="<?php echo htmlspecialchars($editWarehouse['capacity'] ?? ''); ?>"
                            placeholder="e.g., 10000">
                 </div>
                 
                 <div class="form-group">
                     <label>Type</label>
                     <select name="type">
-                        <option value="standard" <?php echo (isset($editWarehouse['type']) && $editWarehouse['type'] === 'standard') ? 'selected' : ''; ?>>Standard</option>
-                        <option value="cold_chain" <?php echo (isset($editWarehouse['type']) && $editWarehouse['type'] === 'cold_chain') ? 'selected' : ''; ?>>Cold Chain</option>
-                        <option value="hazmat" <?php echo (isset($editWarehouse['type']) && $editWarehouse['type'] === 'hazmat') ? 'selected' : ''; ?>>Hazmat</option>
+                        <option value="standard" <?php echo ($editWarehouse['type'] === 'standard') ? 'selected' : ''; ?>>Standard</option>
+                        <option value="cold_chain" <?php echo ($editWarehouse['type'] === 'cold_chain') ? 'selected' : ''; ?>>Cold Chain</option>
+                        <option value="hazmat" <?php echo ($editWarehouse['type'] === 'hazmat') ? 'selected' : ''; ?>>Hazmat</option>
                     </select>
                 </div>
                 
-                <?php if ($editWarehouse): ?>
                 <div class="form-group">
                     <label>Status</label>
                     <select name="status">
-                        <option value="active" <?php echo (isset($editWarehouse['status']) && $editWarehouse['status'] === 'active') ? 'selected' : ''; ?>>Active</option>
-                        <option value="maintenance" <?php echo (isset($editWarehouse['status']) && $editWarehouse['status'] === 'maintenance') ? 'selected' : ''; ?>>Maintenance</option>
-                        <option value="inactive" <?php echo (isset($editWarehouse['status']) && $editWarehouse['status'] === 'inactive') ? 'selected' : ''; ?>>Inactive</option>
+                        <option value="active" <?php echo ($editWarehouse['status'] === 'active') ? 'selected' : ''; ?>>Active</option>
+                        <option value="maintenance" <?php echo ($editWarehouse['status'] === 'maintenance') ? 'selected' : ''; ?>>Maintenance</option>
+                        <option value="inactive" <?php echo ($editWarehouse['status'] === 'inactive') ? 'selected' : ''; ?>>Inactive</option>
                     </select>
                 </div>
-                <?php endif; ?>
                 
                 <div class="form-actions">
-                    <button type="button" onclick="closeCreateModal()" class="btn btn-outline">Cancel</button>
+                    <button type="button" onclick="closeEditModal()" class="btn btn-outline">Cancel</button>
                     <button type="submit" class="btn btn-primary">
-                        <i class="fas fa-save"></i> <?php echo $editWarehouse ? 'Update' : 'Create'; ?>
+                        <i class="fas fa-save"></i> Update Warehouse
                     </button>
                 </div>
             </form>
         </div>
     </div>
     <?php endif; ?>
+
+    <!-- Stored Items in Warehouse Modal -->
+    <div class="modal-overlay" id="storedItemsModal" style="display: none;">
+        <div class="modal" style="max-width: 800px; width: 95%;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+                <h3 style="margin: 0; font-size: 18px; display: flex; align-items: center; gap: 8px;">
+                    <i class="fas fa-boxes-stacked" style="color: var(--primary);"></i>
+                    <span id="storedItemsModalTitle">Items Stored in Warehouse</span>
+                </h3>
+                <button type="button" class="close-modal" onclick="closeStoredItemsModal()">&times;</button>
+            </div>
+            <div style="margin-bottom: 14px; display: flex; gap: 10px;">
+                <input type="text" id="storedItemsFilter" placeholder="Filter items by product name, SKU, or warehouse..." onkeyup="filterStoredItemsList()" style="width: 100%; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: 13px; background: var(--bg); color: var(--text);">
+            </div>
+            <div style="max-height: 420px; overflow-y: auto;">
+                <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+                    <thead>
+                        <tr style="border-bottom: 2px solid var(--border); text-align: left;">
+                            <th style="padding: 10px 8px;">Warehouse</th>
+                            <th style="padding: 10px 8px;">Product</th>
+                            <th style="padding: 10px 8px;">SKU</th>
+                            <th style="padding: 10px 8px; text-align: right;">Quantity Stored</th>
+                            <th style="padding: 10px 8px; text-align: center;">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="storedItemsTableBody">
+                        <?php if (!empty($allStoredItems)): ?>
+                            <?php foreach ($allStoredItems as $sItem): ?>
+                            <tr class="stored-item-row" data-wh-id="<?php echo $sItem['warehouse_id']; ?>" data-search="<?php echo htmlspecialchars(strtolower($sItem['product_name'] . ' ' . $sItem['sku'] . ' ' . $sItem['warehouse_name'])); ?>" style="border-bottom: 1px solid var(--border);">
+                                <td style="padding: 10px 8px;">
+                                    <strong><?php echo htmlspecialchars($sItem['warehouse_name']); ?></strong>
+                                    <div style="font-size: 11px; color: var(--secondary-text); font-family: monospace;"><?php echo htmlspecialchars($sItem['warehouse_code']); ?></div>
+                                </td>
+                                <td style="padding: 10px 8px;">
+                                    <strong><?php echo htmlspecialchars($sItem['product_name']); ?></strong>
+                                    <?php if (!empty($sItem['category'])): ?>
+                                        <div style="font-size: 11px; color: var(--secondary-text);"><?php echo htmlspecialchars($sItem['category']); ?></div>
+                                    <?php endif; ?>
+                                </td>
+                                <td style="padding: 10px 8px; font-family: monospace; font-size: 12px;">
+                                    <?php echo htmlspecialchars($sItem['sku']); ?>
+                                </td>
+                                <td style="padding: 10px 8px; text-align: right;">
+                                    <span class="badge" style="background: #EFF6FF; color: #1D4ED8; font-weight: 700; font-size: 12px;">
+                                        <?php echo number_format($sItem['quantity']); ?> <?php echo htmlspecialchars($sItem['unit_of_measure'] ?? 'pcs'); ?>
+                                    </span>
+                                </td>
+                                <td style="padding: 10px 8px; text-align: center;">
+                                    <a href="inventory.php?warehouse_id=<?php echo $sItem['warehouse_id']; ?>&search=<?php echo urlencode($sItem['sku']); ?>" class="btn btn-outline btn-sm" title="View in Inventory" style="padding: 3px 8px; font-size: 11px;">
+                                        <i class="fas fa-boxes-stacked"></i> Manage
+                                    </a>
+                                </td>
+                            </tr>
+                            <?php endforeach; ?>
+                        <?php else: ?>
+                            <tr>
+                                <td colspan="5" style="text-align: center; padding: 30px; color: var(--secondary-text);">
+                                    <i class="fas fa-inbox" style="font-size: 28px; margin-bottom: 8px; display: block; opacity: 0.5;"></i>
+                                    No items currently stored in any warehouse.
+                                </td>
+                            </tr>
+                        <?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+            <div style="margin-top: 16px; display: flex; justify-content: flex-end;">
+                <button type="button" class="btn btn-outline" onclick="closeStoredItemsModal()">Close</button>
+            </div>
+        </div>
+    </div>
     
     <script>
         // ============================================
-        // CREATE MODAL
+        // STORED ITEMS MODAL & EDIT MODAL
         // ============================================
-        function openCreateModal() {
-            var modal = document.getElementById('warehouseModal');
-            if (modal) {
-                modal.style.display = 'flex';
-            } else {
-                // If modal doesn't exist, redirect to create page
-                window.location.href = 'warehouses.php?action=create';
+        function openAllStoredItemsModal() {
+            var modal = document.getElementById('storedItemsModal');
+            var title = document.getElementById('storedItemsModalTitle');
+            var filter = document.getElementById('storedItemsFilter');
+            if (title) title.textContent = 'All Items Stored in Warehouses';
+            if (filter) {
+                filter.value = '';
+                filterStoredItemsList();
             }
+            // Show all rows
+            var rows = document.querySelectorAll('.stored-item-row');
+            rows.forEach(function(row) { row.style.display = ''; });
+            if (modal) modal.style.display = 'flex';
+        }
+
+        function viewWarehouseItems(whId, whName) {
+            var modal = document.getElementById('storedItemsModal');
+            var title = document.getElementById('storedItemsModalTitle');
+            var filter = document.getElementById('storedItemsFilter');
+            if (title) title.textContent = 'Items Stored in: ' + (whName || 'Warehouse #' + whId);
+            if (filter) filter.value = '';
+            var rows = document.querySelectorAll('.stored-item-row');
+            rows.forEach(function(row) {
+                if (row.getAttribute('data-wh-id') == whId) {
+                    row.style.display = '';
+                } else {
+                    row.style.display = 'none';
+                }
+            });
+            if (modal) modal.style.display = 'flex';
+        }
+
+        function closeStoredItemsModal() {
+            var modal = document.getElementById('storedItemsModal');
+            if (modal) modal.style.display = 'none';
+        }
+
+        function filterStoredItemsList() {
+            var term = (document.getElementById('storedItemsFilter').value || '').toLowerCase().trim();
+            var rows = document.querySelectorAll('.stored-item-row');
+            rows.forEach(function(row) {
+                var search = row.getAttribute('data-search') || '';
+                if (!term || search.indexOf(term) !== -1) {
+                    row.style.display = '';
+                } else {
+                    row.style.display = 'none';
+                }
+            });
         }
         
-        function closeCreateModal() {
+        function closeEditModal() {
             var modal = document.getElementById('warehouseModal');
             if (modal) {
                 modal.style.display = 'none';
-                // Redirect to remove query params
                 window.location.href = 'warehouses.php';
             }
         }

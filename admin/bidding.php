@@ -20,6 +20,7 @@ if (!defined('COLOR_BORDER')) define('COLOR_BORDER', '#EEF2F7');
 
 $theme = getTheme();
 $currentUserId = $_SESSION['user_id'] ?? 1;
+$currentUserRole = strtolower(trim($_SESSION['role'] ?? ''));
 
 // ── Ensure Bidding Tables Exist (Auto-migration safeguard) ───────────────────
 try {
@@ -225,15 +226,9 @@ try {
     // demo seeding error ignored
 }
 
-// ── Handle Actions (Module Disabled) ──────────────────────────────────────────
-$isBiddingDisabled = true;
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $_SESSION['error'] = 'The Freight Bidding module has been disabled. Supplier quotes, bidding evaluation, and contract terms tracking are now managed under Procurement & Sourcing Management (PSM).';
-    header('Location: requisitions.php');
-    exit();
-}
+// ── Handle Actions ───────────────────────────────────────────────────────────
 $action = $_GET['action'] ?? '';
-$error = 'Notice: Standalone Freight Bidding (bidding.php) has been disabled. Sourcing quotes and bidding evaluations have been consolidated into Procurement & Sourcing Management (PSM).';
+$error = '';
 $success = '';
 
 // 2. Submit Carrier Bid
@@ -390,9 +385,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'award_bid') {
 // 4. Archive / Close Tender
 if ($action === 'archive' && isset($_GET['id'])) {
     $id = (int)$_GET['id'];
-    $pdo->prepare("UPDATE bidding_tenders SET is_archived = 1 WHERE id = ?")->execute([$id]);
+    archiveRecord('bidding_tenders', $id);
     logAudit($currentUserId, 'archive_tender', 'bidding', "Archived tender ID $id");
-    $_SESSION['success'] = "Tender archived.";
+    $_SESSION['success'] = "Tender archived. You can review and restore it in Archive Management.";
     header('Location: bidding.php');
     exit();
 }
@@ -603,37 +598,22 @@ $carriersList = $pdo->query("SELECT id, company_name, rating FROM suppliers WHER
         <?php require_once __DIR__ . '/partials/sidebar.php'; ?>
 
         <main class="main-content">
-            <!-- Disabled Module Notice Banner -->
-            <div style="background: linear-gradient(135deg, #FEF2F2, #FEE2E2); border: 1.5px solid #FCA5A5; border-radius: 12px; padding: 18px 24px; margin-bottom: 24px; display: flex; align-items: center; justify-content: space-between; gap: 20px; box-shadow: 0 4px 12px rgba(239, 68, 68, 0.08);">
-                <div style="display: flex; align-items: flex-start; gap: 14px;">
-                    <i class="fas fa-ban" style="font-size: 24px; color: #DC2626; margin-top: 3px;"></i>
-                    <div>
-                        <h3 style="margin: 0 0 4px 0; color: #991B1B; font-size: 16px; font-weight: 700;">Module Disabled — Freight Bidding (bidding.php)</h3>
-                        <p style="margin: 0; color: #B91C1C; font-size: 13px; line-height: 1.5;">
-                            This module has been disabled per SCIM restructuring requirements. Supplier quotes, bidding evaluation, and carrier contract terms are consolidated under <strong>Procurement &amp; Sourcing Management (PSM)</strong>.
-                        </p>
-                    </div>
-                </div>
-                <div style="display: flex; gap: 10px; flex-shrink: 0;">
-                    <a href="requisitions.php" class="btn btn-primary" style="background: #2563EB; border-color: #2563EB; font-size: 13px; padding: 8px 16px;">
-                        <i class="fas fa-clipboard-list"></i> Go to PSM Requisitions
-                    </a>
-                    <a href="contracts.php" class="btn btn-outline" style="font-size: 13px; padding: 8px 16px;">
-                        <i class="fas fa-file-signature"></i> View Contracts
-                    </a>
-                </div>
-            </div>
-
             <!-- Header -->
-            <div class="page-header" style="opacity: 0.85;">
+            <div class="page-header">
                 <div>
-                    <h1><i class="fas fa-gavel" style="color: #6B7280;"></i> Freight Sourcing &amp; Logistics Bidding <span class="badge" style="background: #DC2626; color: #fff; font-size: 11px; vertical-align: middle; margin-left: 8px;">DISABLED</span></h1>
-                    <p>Archived / Read-Only view of historical freight solicitations and spot auctions. Tender submissions and new bids are disabled.</p>
+                    <h1><i class="fas fa-gavel" style="color: var(--primary);"></i> Freight Sourcing &amp; Logistics Bidding</h1>
+                    <p>Standardize freight spot auctions, analyze competitive carrier tenders, and automatically dispatch awarded bids to TMS and Procurement.</p>
                 </div>
                 <div style="display:flex; gap:10px;">
-                    <button type="button" class="btn btn-outline" disabled style="opacity: 0.5; cursor: not-allowed;" title="Module is disabled">
-                        <i class="fas fa-lock"></i> New Tender (Disabled)
-                    </button>
+                    <?php if ($currentUserRole === 'admin' || $currentUserRole === 'super_admin'): ?>
+                    <a href="admin-sourcing.php" class="btn btn-outline" title="Open Admin Sourcing Portal to post needed supplies">
+                        <i class="fas fa-bullhorn"></i> Post Needed Supplies
+                    </a>
+                    <?php elseif ($currentUserRole === 'supplier'): ?>
+                    <a href="vendor-portal.php" class="btn btn-outline" title="Open Vendor Supply & Sourcing Portal">
+                        <i class="fas fa-store"></i> Needed Supplies Portal
+                    </a>
+                    <?php endif; ?>
                 </div>
             </div>
 
@@ -740,6 +720,11 @@ $carriersList = $pdo->query("SELECT id, company_name, rating FROM suppliers WHER
                                     <i class="fas fa-<?php echo $isAwarded ? 'check-circle' : 'hourglass-half'; ?>"></i>
                                     <?php echo ucfirst($tender['status']); ?>
                                 </span>
+                                <?php if (!empty($tender['category'])): ?>
+                                <span class="tender-badge" style="background: rgba(37, 99, 235, 0.12); color: #2563EB;">
+                                    <i class="fas fa-tag"></i> <?php echo htmlspecialchars(ucwords($tender['category'])); ?>
+                                </span>
+                                <?php endif; ?>
                                 <span style="font-family:monospace; font-weight:700; font-size:13px; color:var(--primary);">
                                     <?php echo htmlspecialchars($tender['tender_code']); ?>
                                 </span>
@@ -750,9 +735,15 @@ $carriersList = $pdo->query("SELECT id, company_name, rating FROM suppliers WHER
                         </div>
                         <div style="display:flex; gap:8px; align-items:center;">
                             <?php if (!$isAwarded): ?>
-                            <button type="button" onclick="openSubmitBidModal(<?php echo $tender['id']; ?>, '<?php echo htmlspecialchars($tender['tender_code'], ENT_QUOTES); ?>', <?php echo (float)$tender['target_rate']; ?>)" class="btn btn-primary btn-sm">
-                                <i class="fas fa-hand-holding-usd"></i> Record Carrier Bid
-                            </button>
+                                <?php if ($currentUserRole === 'admin' || $currentUserRole === 'super_admin'): ?>
+                                <a href="admin-sourcing.php" class="btn btn-outline btn-sm" style="color:var(--primary); border-color:var(--primary);" title="Post more supply requirements in Admin Portal">
+                                    <i class="fas fa-bullhorn"></i> Admin Sourcing
+                                </a>
+                                <?php elseif ($currentUserRole === 'supplier'): ?>
+                                <a href="vendor-portal.php" class="btn btn-outline btn-sm" style="color:var(--primary); border-color:var(--primary);" title="Submit bids in Vendor Supply Portal">
+                                    <i class="fas fa-store"></i> Vendor Portal
+                                </a>
+                                <?php endif; ?>
                             <?php else: ?>
                             <div style="text-align:right;">
                                 <span style="font-size:11px; color:var(--secondary-text); text-transform:uppercase; font-weight:600; display:block;">Awarded Carrier</span>
@@ -862,7 +853,11 @@ $carriersList = $pdo->query("SELECT id, company_name, rating FROM suppliers WHER
                         </div>
                         <?php if (empty($tBids)): ?>
                             <div style="padding:22px; text-align:center; color:var(--secondary-text); font-size:13px;">
-                                No carriers have quoted on this tender yet. Click <strong>"Record Carrier Bid"</strong> to enter quotes from forwarders.
+                                <?php if ($currentUserRole === 'supplier'): ?>
+                                    No carriers have quoted on this tender yet. Review requirements and submit bids through the <a href="vendor-portal.php" style="color:var(--primary); font-weight:600;"><i class="fas fa-store"></i> Vendor Supply Portal</a>.
+                                <?php else: ?>
+                                    No vendor bids recorded yet for this tender. When suppliers submit quotes via their Vendor Portal, they will appear in this evaluation matrix.
+                                <?php endif; ?>
                             </div>
                         <?php else: ?>
                             <table class="bids-table">

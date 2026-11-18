@@ -416,9 +416,16 @@ function updateSetting($key, $value) {
 function archiveRecord($table, $id) {
     global $pdo;
     
+    $cleanTable = preg_replace('/[^a-zA-Z0-9_]/', '', (string)$table);
+    
     try {
-        $stmt = $pdo->prepare("UPDATE {$table} SET is_archived = 1 WHERE id = ?");
-        return $stmt->execute([$id]);
+        try {
+            $stmt = $pdo->prepare("UPDATE {$cleanTable} SET is_archived = TRUE WHERE id = ?");
+            return $stmt->execute([$id]);
+        } catch (Throwable $t) {
+            $stmt = $pdo->prepare("UPDATE {$cleanTable} SET is_archived = 1 WHERE id = ?");
+            return $stmt->execute([$id]);
+        }
     } catch (Exception $e) {
         return false;
     }
@@ -430,9 +437,16 @@ function archiveRecord($table, $id) {
 function restoreRecord($table, $id) {
     global $pdo;
     
+    $cleanTable = preg_replace('/[^a-zA-Z0-9_]/', '', (string)$table);
+    
     try {
-        $stmt = $pdo->prepare("UPDATE {$table} SET is_archived = 0 WHERE id = ?");
-        return $stmt->execute([$id]);
+        try {
+            $stmt = $pdo->prepare("UPDATE {$cleanTable} SET is_archived = FALSE WHERE id = ?");
+            return $stmt->execute([$id]);
+        } catch (Throwable $t) {
+            $stmt = $pdo->prepare("UPDATE {$cleanTable} SET is_archived = 0 WHERE id = ?");
+            return $stmt->execute([$id]);
+        }
     } catch (Exception $e) {
         return false;
     }

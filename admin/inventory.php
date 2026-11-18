@@ -440,8 +440,23 @@ if (!empty($search)) {
 }
 
 if (!empty($category)) {
-    $query .= " AND p.category = ?";
-    $params[] = $category;
+    $catNorm = strtolower(trim($category));
+    if ($catNorm === 'vehicle part' || $catNorm === 'vehicle parts' || $catNorm === 'vehicle') {
+        $query .= " AND (LOWER(TRIM(p.category)) = ? OR LOWER(p.category) LIKE '%vehicle%' OR LOWER(p.category) LIKE '%fleet%')";
+        $params[] = $category;
+    } elseif ($catNorm === 'office supply' || $catNorm === 'office supplies') {
+        $query .= " AND (LOWER(TRIM(p.category)) = ? OR LOWER(p.category) LIKE '%office%' OR LOWER(p.category) LIKE '%stationery%')";
+        $params[] = $category;
+    } elseif ($catNorm === 'uniforms' || $catNorm === 'uniform') {
+        $query .= " AND (LOWER(TRIM(p.category)) = ? OR LOWER(p.category) LIKE '%uniform%' OR LOWER(p.category) LIKE '%apparel%')";
+        $params[] = $category;
+    } elseif ($catNorm === 'package' || $catNorm === 'packages') {
+        $query .= " AND (LOWER(TRIM(p.category)) = ? OR LOWER(p.category) LIKE '%pack%' OR LOWER(p.category) LIKE '%box%')";
+        $params[] = $category;
+    } else {
+        $query .= " AND LOWER(TRIM(p.category)) = LOWER(TRIM(?))";
+        $params[] = $category;
+    }
 }
 
 if ($itemType !== '') {
@@ -1514,12 +1529,16 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
                     <?php endif; ?>
                     <input type="text" name="search" placeholder="Search by SKU, name, or barcode..." 
                            value="<?php echo htmlspecialchars($search); ?>">
-                    <select name="category">
+                    <select name="category" id="inventoryCategoryFilter" onchange="filterInventoryTableByCategory(this.value)">
                         <option value="">All Categories</option>
-                        <?php foreach ($categories as $cat): ?>
-                        <option value="<?php echo htmlspecialchars($cat['category']); ?>" 
-                                <?php echo $category === $cat['category'] ? 'selected' : ''; ?>>
-                            <?php echo htmlspecialchars($cat['category']); ?>
+                        <?php 
+                        $filterCatList = array_unique(array_merge(['vehicle part', 'office supply', 'uniforms', 'package'], array_column($categories, 'category')));
+                        foreach ($filterCatList as $catItem): 
+                            if ($catItem === '') continue;
+                        ?>
+                        <option value="<?php echo htmlspecialchars($catItem); ?>" 
+                                <?php echo strtolower(trim($category)) === strtolower(trim($catItem)) ? 'selected' : ''; ?>>
+                            <?php echo htmlspecialchars($catItem); ?>
                         </option>
                         <?php endforeach; ?>
                     </select>
@@ -1592,16 +1611,20 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
                             <th style="text-align: center; min-width: 195px;">Actions</th>
                         </tr>
                     </thead>
-                    <tbody>
-                        <?php foreach ($productsByCategory as $categoryGroup): ?>
-                        <tr class="category-group-row">
+                    <tbody id="inventoryTableBody">
+                        <?php foreach ($productsByCategory as $categoryGroup): 
+                            $groupCatNormalized = strtolower(trim($categoryGroup['label']));
+                        ?>
+                        <tr class="category-group-row" data-category="<?php echo htmlspecialchars($groupCatNormalized, ENT_QUOTES); ?>">
                             <td colspan="12">
                                 <?php echo htmlspecialchars($categoryGroup['label']); ?>
                                 <span class="category-group-count"><?php echo count($categoryGroup['products']); ?> product<?php echo count($categoryGroup['products']) === 1 ? '' : 's'; ?></span>
                             </td>
                         </tr>
-                        <?php foreach ($categoryGroup['products'] as $product): ?>
-                        <tr>
+                        <?php foreach ($categoryGroup['products'] as $product): 
+                            $prodCatNormalized = strtolower(trim($product['category'] ?? ''));
+                        ?>
+                        <tr class="inventory-product-row" data-category="<?php echo htmlspecialchars($prodCatNormalized, ENT_QUOTES); ?>" data-category-display="<?php echo htmlspecialchars(trim($product['category'] ?? ''), ENT_QUOTES); ?>">
                             <td><span class="role-badge">#<?php echo (int)$product['id']; ?></span></td>
                             <td><strong><?php echo htmlspecialchars($product['sku']); ?></strong></td>
                             <td>
@@ -1710,6 +1733,12 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
                         </tr>
                         <?php endforeach; ?>
                         <?php endforeach; ?>
+                        <tr id="categoryNoMatchRow" style="display: none;">
+                            <td colspan="12" style="text-align: center; padding: 40px 20px; color: var(--secondary-text);">
+                                <i class="fas fa-filter" style="font-size: 32px; display: block; margin-bottom: 10px; opacity: 0.4;"></i>
+                                No products found matching category: <strong id="categoryNoMatchName"></strong>
+                            </td>
+                        </tr>
                         <?php if (empty($products)): ?>
                         <tr>
                             <td colspan="12" style="text-align: center; padding: 40px; color: var(--secondary-text);">
@@ -1862,14 +1891,13 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
                         <option value="">-- Select Category --</option>
                         <?php
                         $existingCategoryValues = array_column($categories, 'category');
-                        $defaultCategories = ['Marketing Kits', 'Uniforms', 'Vehicle Spare Parts', 'Emergency Kits', 'Tour Merchandise', 'Service Inventory', 'Tour Equipment', 'Safety Kit', 'Electronics', 'Office Supply', 'Apparel', 'Furniture'];
+                        $defaultCategories = ['vehicle part', 'office supply', 'uniforms', 'package'];
                         $allCategoryOptions = array_unique(array_merge($defaultCategories, $existingCategoryValues));
-                        sort($allCategoryOptions);
                         $selectedCategory = isset($editProduct['category']) ? $editProduct['category'] : '';
                         foreach ($allCategoryOptions as $catOpt):
                         ?>
                         <option value="<?php echo htmlspecialchars($catOpt); ?>"
-                            <?php echo $selectedCategory === $catOpt ? 'selected' : ''; ?>>
+                            <?php echo strtolower(trim($selectedCategory)) === strtolower(trim($catOpt)) ? 'selected' : ''; ?>>
                             <?php echo htmlspecialchars($catOpt); ?>
                         </option>
                         <?php endforeach; ?>
@@ -2557,6 +2585,104 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
                     }
                 }
             });
+        });
+        // ── Client-side dynamic category filtering ───────────────────────────
+        function isCategoryMatch(itemCategory, selectedCategory) {
+            if (!selectedCategory) return true;
+            itemCategory = (itemCategory || '').toLowerCase().trim();
+            selectedCategory = (selectedCategory || '').toLowerCase().trim();
+            if (itemCategory === selectedCategory) return true;
+
+            // Check alias & family mappings for the designated default categories
+            if (selectedCategory === 'vehicle part' || selectedCategory === 'vehicle parts' || selectedCategory === 'vehicle') {
+                return itemCategory.indexOf('vehicle') !== -1 || itemCategory.indexOf('part') !== -1 || itemCategory.indexOf('fleet') !== -1;
+            }
+            if (selectedCategory === 'office supply' || selectedCategory === 'office supplies') {
+                return itemCategory.indexOf('office') !== -1 || itemCategory.indexOf('supply') !== -1 || itemCategory.indexOf('supplies') !== -1 || itemCategory.indexOf('stationery') !== -1;
+            }
+            if (selectedCategory === 'uniforms' || selectedCategory === 'uniform') {
+                return itemCategory.indexOf('uniform') !== -1 || itemCategory.indexOf('apparel') !== -1 || itemCategory.indexOf('shirt') !== -1 || itemCategory.indexOf('wear') !== -1;
+            }
+            if (selectedCategory === 'package' || selectedCategory === 'packages') {
+                return itemCategory.indexOf('pack') !== -1 || itemCategory.indexOf('box') !== -1 || itemCategory.indexOf('carton') !== -1;
+            }
+
+            return itemCategory.indexOf(selectedCategory) !== -1 || selectedCategory.indexOf(itemCategory) !== -1;
+        }
+
+        function filterInventoryTableByCategory(selectedCategory) {
+            var tableBody = document.getElementById('inventoryTableBody');
+            if (!tableBody) return;
+
+            var selectedCat = (selectedCategory || '').toLowerCase().trim();
+            var productRows = tableBody.querySelectorAll('tr.inventory-product-row');
+            var groupRows = tableBody.querySelectorAll('tr.category-group-row');
+            var noMatchRow = document.getElementById('categoryNoMatchRow');
+            var noMatchName = document.getElementById('categoryNoMatchName');
+            var visibleProductCount = 0;
+
+            // Immediately toggle visibility of each product row
+            productRows.forEach(function(row) {
+                var rowCat = (row.getAttribute('data-category') || '').toLowerCase().trim();
+                if (isCategoryMatch(rowCat, selectedCat)) {
+                    row.style.display = '';
+                    visibleProductCount++;
+                } else {
+                    row.style.display = 'none'; // Invisible when not belonging to selected category
+                }
+            });
+
+            // Toggle category header rows so empty groups are also invisible
+            groupRows.forEach(function(groupRow) {
+                if (!selectedCat) {
+                    groupRow.style.display = '';
+                    return;
+                }
+                var groupCat = (groupRow.getAttribute('data-category') || '').toLowerCase().trim();
+                var hasVisibleChild = false;
+                var nextRow = groupRow.nextElementSibling;
+                while (nextRow && !nextRow.classList.contains('category-group-row') && nextRow.id !== 'categoryNoMatchRow') {
+                    if (nextRow.classList.contains('inventory-product-row') && nextRow.style.display !== 'none') {
+                        hasVisibleChild = true;
+                        break;
+                    }
+                    nextRow = nextRow.nextElementSibling;
+                }
+
+                if (hasVisibleChild || isCategoryMatch(groupCat, selectedCat)) {
+                    groupRow.style.display = '';
+                } else {
+                    groupRow.style.display = 'none';
+                }
+            });
+
+            // Update product count badge
+            var countBadge = document.querySelector('.table-header .role-badge');
+            if (countBadge) {
+                if (selectedCat) {
+                    countBadge.textContent = visibleProductCount + ' product' + (visibleProductCount === 1 ? '' : 's') + ' (' + selectedCategory + ')';
+                } else {
+                    countBadge.textContent = productRows.length + ' products';
+                }
+            }
+
+            // Display no match row if count is 0
+            if (noMatchRow) {
+                if (visibleProductCount === 0 && selectedCat && productRows.length > 0) {
+                    noMatchRow.style.display = '';
+                    if (noMatchName) noMatchName.textContent = selectedCategory;
+                } else {
+                    noMatchRow.style.display = 'none';
+                }
+            }
+        }
+
+        // Initialize filtering on DOMContentLoaded if a category was selected
+        document.addEventListener('DOMContentLoaded', function() {
+            var catFilter = document.getElementById('inventoryCategoryFilter');
+            if (catFilter && catFilter.value) {
+                filterInventoryTableByCategory(catFilter.value);
+            }
         });
     </script>
 </body>

@@ -1645,6 +1645,7 @@ try {
         // AI DAILY NARRATIVE REPORT MODAL & LOGIC
         // ============================================
         var currentNarrativeMarkdown = '';
+        var currentNarrativeReport = null;
 
         function openAiNarrativeModal() {
             var modal = document.getElementById('aiNarrativeModal');
@@ -1659,6 +1660,114 @@ try {
             if (modal) {
                 modal.style.display = 'none';
             }
+        }
+
+        function buildSupplyChainDiagram(rep) {
+            var raw = rep.raw_metrics || {};
+            var sec = rep.sections || {};
+            var rec = Number(raw.received_qty !== undefined ? raw.received_qty : (sec.warehouse && sec.warehouse.metrics ? sec.warehouse.metrics.received : 0));
+            var iss = Number(raw.issued_qty !== undefined ? raw.issued_qty : (sec.warehouse && sec.warehouse.metrics ? sec.warehouse.metrics.issued : 0));
+            var net = Number(raw.net_change !== undefined ? raw.net_change : (rec - iss));
+            var poCount = Number(raw.po_count !== undefined ? raw.po_count : (sec.procurement && sec.procurement.metrics ? sec.procurement.metrics.po_count : 0));
+            var poSpend = Number(raw.po_spend !== undefined ? raw.po_spend : (sec.procurement && sec.procurement.metrics ? sec.procurement.metrics.total_spend : 0));
+            var shipments = Number(raw.shipments_count !== undefined ? raw.shipments_count : (sec.logistics && sec.logistics.metrics ? sec.logistics.metrics.shipments : 0));
+            var activeBids = Number(sec.logistics && sec.logistics.metrics ? sec.logistics.metrics.active_bids : 0);
+            var lowStock = Number(raw.low_stock_count !== undefined ? raw.low_stock_count : (sec.risk && sec.risk.metrics ? sec.risk.metrics.low_stock : 0));
+            var outStock = Number(raw.out_of_stock_count !== undefined ? raw.out_of_stock_count : (sec.risk && sec.risk.metrics ? sec.risk.metrics.out_of_stock : 0));
+
+            var totalMovement = rec + iss;
+            var recPct = totalMovement > 0 ? Math.round((rec / totalMovement) * 100) : 50;
+            var issPct = totalMovement > 0 ? (100 - recPct) : 50;
+
+            var dHtml = '';
+            dHtml += '<div class="ai-narrative-diagram-card" style="background:var(--card); border:1px solid var(--border); border-radius:14px; padding:20px; margin-bottom:20px; box-shadow:0 4px 16px rgba(0,0,0,0.04);">';
+            
+            // Diagram Header
+            dHtml += '  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:18px; flex-wrap:wrap; gap:10px;">';
+            dHtml += '    <div>';
+            dHtml += '      <h4 style="margin:0; font-size:15px; font-weight:700; color:var(--text); display:flex; align-items:center; gap:8px;">';
+            dHtml += '        <i class="fas fa-network-wired" style="color:#2563EB;"></i> Supply Chain Architecture &amp; Operational Flow Diagram';
+            dHtml += '      </h4>';
+            dHtml += '      <span style="font-size:11.5px; color:var(--secondary-text);">Synthesized operational sequence from procurement commitments through warehouse custody to fleet transits</span>';
+            dHtml += '    </div>';
+            dHtml += '    <span style="background:linear-gradient(135deg, rgba(37,99,235,0.1), rgba(124,58,237,0.1)); color:#2563EB; border:1px solid rgba(37,99,235,0.25); padding:4px 12px; border-radius:20px; font-size:11.5px; font-weight:600;"><i class="fas fa-project-diagram"></i> Live Pipeline Map</span>';
+            dHtml += '  </div>';
+
+            // Visual Pipeline Nodes
+            dHtml += '  <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:10px; align-items:stretch; margin-bottom:18px;">';
+
+            // Node 1: Procurement
+            dHtml += '    <div style="background:var(--bg); border:1px solid rgba(37,99,235,0.3); border-top:3.5px solid #2563EB; border-radius:10px; padding:12px; text-align:center;">';
+            dHtml += '      <div style="width:34px; height:34px; border-radius:8px; background:rgba(37,99,235,0.12); color:#2563EB; display:inline-flex; align-items:center; justify-content:center; margin-bottom:6px; font-size:14px;"><i class="fas fa-file-invoice-dollar"></i></div>';
+            dHtml += '      <div style="font-size:10.5px; font-weight:700; text-transform:uppercase; color:var(--secondary-text); letter-spacing:0.5px;">1. Sourcing</div>';
+            dHtml += '      <div style="font-size:15px; font-weight:700; color:var(--text); margin:3px 0;">' + poCount + ' Active POs</div>';
+            dHtml += '      <div style="font-size:11px; color:#2563EB; font-weight:600;">₱' + Number(poSpend).toLocaleString(undefined, {minimumFractionDigits:2}) + '</div>';
+            dHtml += '    </div>';
+
+            // Node 2: Receiving
+            dHtml += '    <div style="background:var(--bg); border:1px solid rgba(217,119,6,0.3); border-top:3.5px solid #D97706; border-radius:10px; padding:12px; text-align:center;">';
+            dHtml += '      <div style="width:34px; height:34px; border-radius:8px; background:rgba(217,119,6,0.12); color:#D97706; display:inline-flex; align-items:center; justify-content:center; margin-bottom:6px; font-size:14px;"><i class="fas fa-dolly-flatbed"></i></div>';
+            dHtml += '      <div style="font-size:10.5px; font-weight:700; text-transform:uppercase; color:var(--secondary-text); letter-spacing:0.5px;">2. Dock Intake</div>';
+            dHtml += '      <div style="font-size:15px; font-weight:700; color:var(--text); margin:3px 0;">+' + rec.toLocaleString() + '</div>';
+            dHtml += '      <div style="font-size:11px; color:#D97706; font-weight:600;">Inbound Units</div>';
+            dHtml += '    </div>';
+
+            // Node 3: Warehouse Hub
+            dHtml += '    <div style="background:var(--bg); border:1px solid rgba(124,58,237,0.3); border-top:3.5px solid #7C3AED; border-radius:10px; padding:12px; text-align:center;">';
+            dHtml += '      <div style="width:34px; height:34px; border-radius:8px; background:rgba(124,58,237,0.12); color:#7C3AED; display:inline-flex; align-items:center; justify-content:center; margin-bottom:6px; font-size:14px;"><i class="fas fa-warehouse"></i></div>';
+            dHtml += '      <div style="font-size:10.5px; font-weight:700; text-transform:uppercase; color:var(--secondary-text); letter-spacing:0.5px;">3. Warehouse</div>';
+            dHtml += '      <div style="font-size:15px; font-weight:700; color:' + (net >= 0 ? '#10B981' : '#DC2626') + '; margin:3px 0;">' + (net >= 0 ? '+' : '') + net.toLocaleString() + '</div>';
+            dHtml += '      <div style="font-size:11px; color:#7C3AED; font-weight:600;">Net Balance</div>';
+            dHtml += '    </div>';
+
+            // Node 4: Dispatches
+            dHtml += '    <div style="background:var(--bg); border:1px solid rgba(5,150,105,0.3); border-top:3.5px solid #059669; border-radius:10px; padding:12px; text-align:center;">';
+            dHtml += '      <div style="width:34px; height:34px; border-radius:8px; background:rgba(5,150,105,0.12); color:#059669; display:inline-flex; align-items:center; justify-content:center; margin-bottom:6px; font-size:14px;"><i class="fas fa-boxes-packing"></i></div>';
+            dHtml += '      <div style="font-size:10.5px; font-weight:700; text-transform:uppercase; color:var(--secondary-text); letter-spacing:0.5px;">4. Dispatches</div>';
+            dHtml += '      <div style="font-size:15px; font-weight:700; color:var(--text); margin:3px 0;">-' + iss.toLocaleString() + '</div>';
+            dHtml += '      <div style="font-size:11px; color:#059669; font-weight:600;">Issued Units</div>';
+            dHtml += '    </div>';
+
+            // Node 5: Transit & Logistics
+            dHtml += '    <div style="background:var(--bg); border:1px solid rgba(8,145,178,0.3); border-top:3.5px solid #0891B2; border-radius:10px; padding:12px; text-align:center;">';
+            dHtml += '      <div style="width:34px; height:34px; border-radius:8px; background:rgba(8,145,178,0.12); color:#0891B2; display:inline-flex; align-items:center; justify-content:center; margin-bottom:6px; font-size:14px;"><i class="fas fa-truck-moving"></i></div>';
+            dHtml += '      <div style="font-size:10.5px; font-weight:700; text-transform:uppercase; color:var(--secondary-text); letter-spacing:0.5px;">5. Fleet Freight</div>';
+            dHtml += '      <div style="font-size:15px; font-weight:700; color:var(--text); margin:3px 0;">' + shipments + ' Transits</div>';
+            dHtml += '      <div style="font-size:11px; color:#0891B2; font-weight:600;">' + activeBids + ' Active Tenders</div>';
+            dHtml += '    </div>';
+            dHtml += '  </div>';
+
+            // Risk & Flow Bar
+            dHtml += '  <div style="background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:14px; display:flex; flex-direction:column; gap:10px;">';
+            dHtml += '    <div style="display:flex; justify-content:space-between; align-items:center; font-size:12px; flex-wrap:wrap; gap:8px;">';
+            dHtml += '      <span style="font-weight:600; color:var(--text);"><i class="fas fa-chart-line" style="color:#2563EB;"></i> Warehouse Motion Ratio:</span>';
+            dHtml += '      <div style="display:flex; gap:16px; font-size:12px;">';
+            dHtml += '        <span style="color:#D97706; font-weight:600;"><i class="fas fa-arrow-down"></i> Inbound: ' + rec.toLocaleString() + ' (' + recPct + '%)</span>';
+            dHtml += '        <span style="color:#059669; font-weight:600;"><i class="fas fa-arrow-up"></i> Outbound: ' + iss.toLocaleString() + ' (' + issPct + '%)</span>';
+            dHtml += '      </div>';
+            dHtml += '    </div>';
+
+            // Progress Bar
+            dHtml += '    <div style="height:10px; border-radius:5px; background:rgba(0,0,0,0.06); display:flex; overflow:hidden;">';
+            dHtml += '      <div style="width:' + recPct + '%; background:linear-gradient(90deg, #F59E0B, #D97706);" title="Inbound ' + recPct + '%"></div>';
+            dHtml += '      <div style="width:' + issPct + '%; background:linear-gradient(90deg, #10B981, #059669);" title="Outbound ' + issPct + '%"></div>';
+            dHtml += '    </div>';
+
+            // Risk Sentinel Strip
+            var riskColor = (outStock > 0) ? '#DC2626' : (lowStock > 0 ? '#D97706' : '#10B981');
+            var riskBg = (outStock > 0) ? 'rgba(220,38,38,0.08)' : (lowStock > 0 ? 'rgba(217,119,6,0.08)' : 'rgba(16,185,129,0.08)');
+            dHtml += '    <div style="display:flex; justify-content:space-between; align-items:center; background:' + riskBg + '; border:1px solid ' + riskColor + '40; border-radius:8px; padding:8px 12px; font-size:12px; flex-wrap:wrap; gap:8px; margin-top:4px;">';
+            dHtml += '      <span style="color:' + riskColor + '; font-weight:600;"><i class="fas fa-shield-alt"></i> Inventory Sentinel Status:</span>';
+            dHtml += '      <div style="display:flex; gap:14px; font-size:12px;">';
+            dHtml += '        <span style="color:' + (outStock > 0 ? '#DC2626' : 'var(--text)') + '; font-weight:600;"><i class="fas fa-times-circle"></i> ' + outStock + ' Zero-Stock Outages</span>';
+            dHtml += '        <span style="color:' + (lowStock > 0 ? '#D97706' : 'var(--text)') + '; font-weight:600;"><i class="fas fa-exclamation-triangle"></i> ' + lowStock + ' Safety Threshold Breaches</span>';
+            dHtml += '      </div>';
+            dHtml += '    </div>';
+
+            dHtml += '  </div>'; // end risk bar
+            dHtml += '</div>'; // end card
+
+            return dHtml;
         }
 
         function loadAiNarrative() {
@@ -1684,6 +1793,7 @@ try {
                     }
 
                     var rep = data.report;
+                    currentNarrativeReport = rep;
                     currentNarrativeMarkdown = rep.full_markdown || rep.executive_summary;
 
                     var html = '';
@@ -1698,6 +1808,12 @@ try {
                     html += '    <span style="background:rgba(37,99,235,0.12); color:#2563EB; padding:4px 12px; border-radius:16px; font-size:12px; font-weight:600;"><i class="fas fa-check-circle"></i> AI Certified Briefing</span>';
                     html += '  </div>';
                     html += '</div>';
+
+                    // Operational Architecture & Flow Diagram
+                    html += buildSupplyChainDiagram(rep);
+
+                    // System Operational Data Graphs
+                    html += buildSystemDataGraphsHtml(rep);
 
                     // Sections
                     var sec = rep.sections;
@@ -1769,12 +1885,279 @@ try {
                     }
 
                     container.innerHTML = html;
+                    setTimeout(function() {
+                        renderAiNarrativeCharts(rep.graph_data);
+                    }, 50);
                 })
                 .catch(function(err) {
                     loadingEl.style.display = 'none';
                     container.style.display = 'block';
                     container.innerHTML = '<div style="color:#DC2626; padding:20px; text-align:center;">Failed to connect to AI report service: ' + err.message + '</div>';
                 });
+        }
+
+        var aiMovementChartInstance = null;
+        var aiCategoryChartInstance = null;
+        var aiProcurementChartInstance = null;
+
+        function buildSystemDataGraphsHtml(rep) {
+            var gHtml = '';
+            gHtml += '<div class="narrative-charts-card" style="background:var(--card); border:1px solid var(--border); border-radius:14px; padding:20px; margin-bottom:20px; box-shadow:0 4px 16px rgba(0,0,0,0.04);">';
+            
+            gHtml += '  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; flex-wrap:wrap; gap:8px;">';
+            gHtml += '    <div>';
+            gHtml += '      <h4 style="margin:0; font-size:15px; font-weight:700; color:var(--text); display:flex; align-items:center; gap:8px;">';
+            gHtml += '        <i class="fas fa-chart-pie" style="color:#2563EB;"></i> System Operational Data Graphs &amp; Telemetry';
+            gHtml += '      </h4>';
+            gHtml += '      <span style="font-size:11.5px; color:var(--secondary-text);">Multi-dimensional warehouse movement, category asset distribution, and spend telemetry</span>';
+            gHtml += '    </div>';
+            gHtml += '    <span style="font-size:11.5px; background:rgba(37,99,235,0.08); color:#2563EB; border:1px solid rgba(37,99,235,0.2); padding:3px 10px; border-radius:12px; font-weight:600;"><i class="fas fa-database"></i> Live Database Graphs</span>';
+            gHtml += '  </div>';
+
+            // Top row: 2 charts
+            gHtml += '  <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-bottom:16px;">';
+
+            // Chart 1: Stock Movement Trend
+            gHtml += '    <div style="background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:16px;">';
+            gHtml += '      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">';
+            gHtml += '        <span style="font-size:13px; font-weight:600; color:var(--text);"><i class="fas fa-arrows-split-up-and-left" style="color:#2563EB;"></i> Stock Velocity (Last 7 Days)</span>';
+            gHtml += '        <small style="font-size:11px; color:var(--secondary-text);">Units</small>';
+            gHtml += '      </div>';
+            gHtml += '      <div style="position:relative; height:200px;">';
+            gHtml += '        <canvas id="aiChartMovement"></canvas>';
+            gHtml += '      </div>';
+            gHtml += '    </div>';
+
+            // Chart 2: Category Valuation
+            gHtml += '    <div style="background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:16px;">';
+            gHtml += '      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">';
+            gHtml += '        <span style="font-size:13px; font-weight:600; color:var(--text);"><i class="fas fa-chart-pie" style="color:#7C3AED;"></i> Inventory Valuation by Category</span>';
+            gHtml += '        <small style="font-size:11px; color:var(--secondary-text);">Asset Value (₱)</small>';
+            gHtml += '      </div>';
+            gHtml += '      <div style="position:relative; height:200px;">';
+            gHtml += '        <canvas id="aiChartCategory"></canvas>';
+            gHtml += '      </div>';
+            gHtml += '    </div>';
+
+            gHtml += '  </div>'; // end grid
+
+            // Chart 3: Procurement PO Commitments by Status
+            gHtml += '  <div style="background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:16px;">';
+            gHtml += '    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">';
+            gHtml += '      <span style="font-size:13px; font-weight:600; color:var(--text);"><i class="fas fa-file-invoice-dollar" style="color:#059669;"></i> Procurement Spend by Purchase Order Status</span>';
+            gHtml += '      <small style="font-size:11px; color:var(--secondary-text);">Total Commitments (₱)</small>';
+            gHtml += '    </div>';
+            gHtml += '    <div style="position:relative; height:150px;">';
+            gHtml += '      <canvas id="aiChartProcurement"></canvas>';
+            gHtml += '    </div>';
+            gHtml += '  </div>';
+
+            gHtml += '</div>'; // end card
+
+            return gHtml;
+        }
+
+        function renderAiNarrativeCharts(graphData) {
+            if (!window.Chart) return;
+            graphData = graphData || {};
+
+            if (aiMovementChartInstance) { try { aiMovementChartInstance.destroy(); } catch(e){} aiMovementChartInstance = null; }
+            if (aiCategoryChartInstance) { try { aiCategoryChartInstance.destroy(); } catch(e){} aiCategoryChartInstance = null; }
+            if (aiProcurementChartInstance) { try { aiProcurementChartInstance.destroy(); } catch(e){} aiProcurementChartInstance = null; }
+
+            var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+            var gridColor = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)';
+            var textColor = isDark ? '#E2E8F0' : '#1E293B';
+
+            // 1. Stock Movement Chart
+            var moveCanvas = document.getElementById('aiChartMovement');
+            if (moveCanvas) {
+                var trend = graphData.movement_trend || [];
+                var labels = [];
+                var recData = [];
+                var issData = [];
+
+                if (trend.length === 0) {
+                    for (var i = 6; i >= 0; i--) {
+                        var d = new Date();
+                        d.setDate(d.getDate() - i);
+                        labels.push(d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }));
+                        recData.push(0);
+                        issData.push(0);
+                    }
+                } else {
+                    trend.forEach(function(row) {
+                        var dParts = (row.tx_date || '').split('-');
+                        labels.push(dParts.length === 3 ? (dParts[1] + '/' + dParts[2]) : row.tx_date);
+                        recData.push(Number(row.received) || 0);
+                        issData.push(Number(row.issued) || 0);
+                    });
+                }
+
+                aiMovementChartInstance = new Chart(moveCanvas, {
+                    type: 'bar',
+                    data: {
+                        labels: labels,
+                        datasets: [
+                            {
+                                label: 'Inbound Received',
+                                data: recData,
+                                backgroundColor: 'rgba(217, 119, 6, 0.85)',
+                                borderRadius: 4
+                            },
+                            {
+                                label: 'Outbound Issued',
+                                data: issData,
+                                backgroundColor: 'rgba(5, 150, 105, 0.85)',
+                                borderRadius: 4
+                            }
+                        ]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: {
+                                position: 'top',
+                                labels: { boxWidth: 12, font: { size: 11, family: 'Poppins' }, color: textColor }
+                            }
+                        },
+                        scales: {
+                            x: { grid: { display: false }, ticks: { font: { size: 10 }, color: textColor } },
+                            y: { beginAtZero: true, grid: { color: gridColor }, ticks: { font: { size: 10 }, color: textColor } }
+                        }
+                    }
+                });
+            }
+
+            // 2. Category Valuation Chart
+            var catCanvas = document.getElementById('aiChartCategory');
+            if (catCanvas) {
+                var catList = graphData.category_distribution || [];
+                var catLabels = [];
+                var catValues = [];
+                var catColors = ['#2563EB', '#7C3AED', '#10B981', '#F59E0B', '#06B6D4', '#EC4899'];
+
+                if (catList.length === 0) {
+                    catLabels = ['Vehicle Part', 'Office Supply', 'Uniforms', 'Package'];
+                    catValues = [0, 0, 0, 0];
+                } else {
+                    catList.forEach(function(item) {
+                        catLabels.push(item.category_name);
+                        catValues.push(Number(item.total_value) || 0);
+                    });
+                }
+
+                aiCategoryChartInstance = new Chart(catCanvas, {
+                    type: 'doughnut',
+                    data: {
+                        labels: catLabels,
+                        datasets: [{
+                            data: catValues,
+                            backgroundColor: catColors.slice(0, catLabels.length),
+                            borderWidth: 2,
+                            borderColor: isDark ? '#1E293B' : '#FFFFFF'
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: {
+                                position: 'right',
+                                labels: { boxWidth: 10, font: { size: 11, family: 'Poppins' }, color: textColor }
+                            },
+                            tooltip: {
+                                callbacks: {
+                                    label: function(ctx) {
+                                        return ctx.label + ': ₱' + Number(ctx.raw).toLocaleString();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+
+            // 3. Procurement PO Chart
+            var poCanvas = document.getElementById('aiChartProcurement');
+            if (poCanvas) {
+                var poList = graphData.po_distribution || [];
+                var poLabels = [];
+                var poValues = [];
+                var poColors = ['#059669', '#2563EB', '#D97706', '#DC2626', '#64748B'];
+
+                if (poList.length === 0) {
+                    poLabels = ['Approved', 'Pending', 'Received'];
+                    poValues = [0, 0, 0];
+                } else {
+                    poList.forEach(function(item) {
+                        poLabels.push((item.status || 'General').toUpperCase() + ' (' + item.count + ' POs)');
+                        poValues.push(Number(item.total_amount) || 0);
+                    });
+                }
+
+                aiProcurementChartInstance = new Chart(poCanvas, {
+                    type: 'bar',
+                    data: {
+                        labels: poLabels,
+                        datasets: [{
+                            label: 'Committed Spend (₱)',
+                            data: poValues,
+                            backgroundColor: poColors.slice(0, poLabels.length),
+                            borderRadius: 5
+                        }]
+                    },
+                    options: {
+                        indexAxis: 'y',
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: {
+                                callbacks: {
+                                    label: function(ctx) {
+                                        return 'Spend: ₱' + Number(ctx.raw).toLocaleString(undefined, {minimumFractionDigits:2});
+                                    }
+                                }
+                            }
+                        },
+                        scales: {
+                            x: {
+                                beginAtZero: true,
+                                grid: { color: gridColor },
+                                ticks: {
+                                    callback: function(v) { return '₱' + Number(v).toLocaleString(); },
+                                    font: { size: 10 },
+                                    color: textColor
+                                }
+                            },
+                            y: { grid: { display: false }, ticks: { font: { size: 11 }, color: textColor } }
+                        }
+                    }
+                });
+            }
+        }
+
+        function prepareExportableHtml(container) {
+            if (!container) return '';
+            var clone = container.cloneNode(true);
+            ['aiChartMovement', 'aiChartCategory', 'aiChartProcurement'].forEach(function(canvasId) {
+                var orig = document.getElementById(canvasId);
+                var target = clone.querySelector('#' + canvasId);
+                if (orig && target) {
+                    try {
+                        var img = document.createElement('img');
+                        img.src = orig.toDataURL('image/png');
+                        img.style.width = '100%';
+                        img.style.height = 'auto';
+                        img.style.display = 'block';
+                        img.style.borderRadius = '8px';
+                        target.parentNode.replaceChild(img, target);
+                    } catch(e) {}
+                }
+            });
+            return clone.innerHTML;
         }
 
         function copyNarrativeText() {
@@ -1801,29 +2184,432 @@ try {
             var container = document.getElementById('aiNarrativeContainer');
             if (!container || !container.innerHTML) return;
 
-            var printWin = window.open('', '_blank', 'width=800,height=900');
+            var printWin = window.open('', '_blank', 'width=850,height=900');
             if (!printWin) {
                 alert('Please allow popups to print narrative report.');
                 return;
             }
 
+            var exportableHtml = prepareExportableHtml(container);
+
             printWin.document.write(
                 '<!DOCTYPE html><html><head><title>GlobalSCM AI Narrative Daily Report</title>' +
+                '<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">' +
                 '<style>' +
-                'body { font-family: "Segoe UI", Arial, sans-serif; padding: 30px; color: #111; line-height: 1.6; }' +
+                'body { font-family: "Poppins", "Segoe UI", Arial, sans-serif; padding: 30px; color: #111; line-height: 1.6; }' +
                 'h2, h3, h4 { color: #111; margin-top: 0; }' +
                 'div { box-sizing: border-box; }' +
                 '@media print { body { padding: 0; } }' +
                 '</style></head><body>' +
                 '<div style="text-align:center; border-bottom:2px solid #333; padding-bottom:15px; margin-bottom:25px;">' +
                 '  <h1 style="margin:0; font-size:22px;">GlobalSCM Supply Chain Logistics</h1>' +
-                '  <h2 style="margin:4px 0 0; font-size:16px; color:#555;">Daily Operational Narrative Briefing</h2>' +
+                '  <h2 style="margin:4px 0 0; font-size:16px; color:#555;">Daily Operational Narrative Briefing &amp; Architecture Diagram</h2>' +
                 '</div>' +
-                container.innerHTML +
+                exportableHtml +
                 '<script>window.onload = function(){ window.print(); };<\/script>' +
                 '</body></html>'
             );
             printWin.document.close();
+        }
+
+        // ============================================
+        // PRIVACY PASSWORD & ENCRYPTED DOWNLOAD LOGIC
+        // ============================================
+        function openDownloadPrivacyModal() {
+            var container = document.getElementById('aiNarrativeContainer');
+            if (!container || !container.innerHTML || !currentNarrativeReport) {
+                alert('Please generate an AI narrative report first before downloading.');
+                return;
+            }
+            var modal = document.getElementById('aiDownloadPrivacyModal');
+            if (modal) {
+                document.getElementById('privacyPasswordInput').value = '';
+                document.getElementById('privacyPasswordConfirmInput').value = '';
+                document.getElementById('privacyStatusMsg').innerText = '';
+                modal.style.display = 'flex';
+            }
+        }
+
+        function closeDownloadPrivacyModal() {
+            var modal = document.getElementById('aiDownloadPrivacyModal');
+            if (modal) {
+                modal.style.display = 'none';
+            }
+        }
+
+        function togglePasswordVisibility(inputId, iconId) {
+            var inp = document.getElementById(inputId);
+            var ico = document.getElementById(iconId);
+            if (!inp || !ico) return;
+            if (inp.type === 'password') {
+                inp.type = 'text';
+                ico.className = 'fas fa-eye-slash';
+            } else {
+                inp.type = 'password';
+                ico.className = 'fas fa-eye';
+            }
+        }
+
+        function generateRandomPasscode() {
+            var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+            var code = 'SCM-';
+            for (var i = 0; i < 6; i++) {
+                code += chars.charAt(Math.floor(Math.random() * chars.length));
+            }
+            document.getElementById('privacyPasswordInput').value = code;
+            document.getElementById('privacyPasswordConfirmInput').value = code;
+            document.getElementById('privacyStatusMsg').innerText = 'Generated: ' + code;
+            // Also reveal inputs temporarily so user sees what was generated
+            document.getElementById('privacyPasswordInput').type = 'text';
+            document.getElementById('privacyPasswordConfirmInput').type = 'text';
+            document.getElementById('pwdToggleIcon1').className = 'fas fa-eye-slash';
+            document.getElementById('pwdToggleIcon2').className = 'fas fa-eye-slash';
+        }
+
+        async function encryptAndDownloadReport() {
+            var pwd1 = document.getElementById('privacyPasswordInput').value.trim();
+            var pwd2 = document.getElementById('privacyPasswordConfirmInput').value.trim();
+            var statusEl = document.getElementById('privacyStatusMsg');
+
+            if (!pwd1) {
+                alert('Please enter a privacy password.');
+                return;
+            }
+            if (pwd1.length < 4) {
+                alert('Password must be at least 4 characters for adequate privacy protection.');
+                return;
+            }
+            if (pwd1 !== pwd2) {
+                alert('Privacy passwords do not match. Please re-type to confirm.');
+                return;
+            }
+
+            var btn = document.getElementById('btnEncryptDownload');
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Encrypting...';
+            statusEl.innerText = 'Encrypting with AES-256-GCM...';
+
+            try {
+                var container = document.getElementById('aiNarrativeContainer');
+                var reportHtml = container ? prepareExportableHtml(container) : '';
+                var targetDate = document.getElementById('aiReportDate').value || '<?php echo date("Y-m-d"); ?>';
+                var formattedDate = (currentNarrativeReport && currentNarrativeReport.formatted_date) ? currentNarrativeReport.formatted_date : targetDate;
+
+                // Bundle full operational document
+                var documentPayload = JSON.stringify({
+                    report_title: 'GlobalSCM AI Operational Daily Narrative Report',
+                    target_date: targetDate,
+                    formatted_date: formattedDate,
+                    generated_at: new Date().toISOString(),
+                    content_html: reportHtml,
+                    markdown: currentNarrativeMarkdown
+                });
+
+                // Generate random salt and IV
+                var enc = new TextEncoder();
+                var salt = window.crypto.getRandomValues(new Uint8Array(16));
+                var iv = window.crypto.getRandomValues(new Uint8Array(12));
+
+                // Derive key using PBKDF2 (SHA-256, 100,000 iterations)
+                var passKey = await window.crypto.subtle.importKey(
+                    "raw",
+                    enc.encode(pwd1),
+                    "PBKDF2",
+                    false,
+                    ["deriveKey"]
+                );
+
+                var aesKey = await window.crypto.subtle.deriveKey(
+                    {
+                        name: "PBKDF2",
+                        salt: salt,
+                        iterations: 100000,
+                        hash: "SHA-256"
+                    },
+                    passKey,
+                    { name: "AES-GCM", length: 256 },
+                    false,
+                    ["encrypt"]
+                );
+
+                var ciphertextBuffer = await window.crypto.subtle.encrypt(
+                    { name: "AES-GCM", iv: iv },
+                    aesKey,
+                    enc.encode(documentPayload)
+                );
+
+                function toHex(buffer) {
+                    return Array.from(new Uint8Array(buffer))
+                        .map(function(b) { return b.toString(16).padStart(2, '0'); })
+                        .join('');
+                }
+
+                var packageData = {
+                    version: "1.0",
+                    cipher: "AES-256-GCM",
+                    kdf: "PBKDF2-SHA256-100000",
+                    date: targetDate,
+                    formatted_date: formattedDate,
+                    salt: toHex(salt),
+                    iv: toHex(iv),
+                    ciphertext: toHex(ciphertextBuffer)
+                };
+
+                // Generate the self-decrypting standalone HTML file
+                var fileHtml = '<!DOCTYPE html>\n' +
+'<html lang="en">\n' +
+'<head>\n' +
+'    <meta charset="UTF-8">\n' +
+'    <meta name="viewport" content="width=device-width, initial-scale=1.0">\n' +
+'    <title>🔒 Protected - GlobalSCM AI Narrative (' + targetDate + ')</title>\n' +
+'    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap" rel="stylesheet">\n' +
+'    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">\n' +
+'    <style>\n' +
+'        :root {\n' +
+'            --primary: #2563EB;\n' +
+'            --bg: #F8FAFC;\n' +
+'            --card: #FFFFFF;\n' +
+'            --text: #1E293B;\n' +
+'            --secondary-text: #64748B;\n' +
+'            --border: #E2E8F0;\n' +
+'        }\n' +
+'        body {\n' +
+'            font-family: "Poppins", -apple-system, BlinkMacSystemFont, sans-serif;\n' +
+'            background: var(--bg);\n' +
+'            color: var(--text);\n' +
+'            margin: 0;\n' +
+'            padding: 24px;\n' +
+'            min-height: 100vh;\n' +
+'            display: flex;\n' +
+'            align-items: center;\n' +
+'            justify-content: center;\n' +
+'        }\n' +
+'        .shield-card {\n' +
+'            background: var(--card);\n' +
+'            border: 1px solid var(--border);\n' +
+'            border-radius: 18px;\n' +
+'            max-width: 500px;\n' +
+'            width: 100%;\n' +
+'            padding: 32px;\n' +
+'            box-shadow: 0 20px 40px rgba(0,0,0,0.08);\n' +
+'            text-align: center;\n' +
+'            animation: fadeIn 0.3s ease;\n' +
+'        }\n' +
+'        .icon-circle {\n' +
+'            width: 64px;\n' +
+'            height: 64px;\n' +
+'            border-radius: 50%;\n' +
+'            background: linear-gradient(135deg, rgba(37,99,235,0.12), rgba(16,185,129,0.12));\n' +
+'            color: #2563EB;\n' +
+'            display: inline-flex;\n' +
+'            align-items: center;\n' +
+'            justify-content: center;\n' +
+'            font-size: 28px;\n' +
+'            margin-bottom: 18px;\n' +
+'        }\n' +
+'        .input-group {\n' +
+'            position: relative;\n' +
+'            margin: 20px 0 14px;\n' +
+'        }\n' +
+'        .pwd-input {\n' +
+'            width: 100%;\n' +
+'            box-sizing: border-box;\n' +
+'            padding: 12px 42px 12px 16px;\n' +
+'            border: 1.5px solid var(--border);\n' +
+'            border-radius: 10px;\n' +
+'            font-size: 14px;\n' +
+'            outline: none;\n' +
+'            transition: border-color 0.2s;\n' +
+'        }\n' +
+'        .pwd-input:focus {\n' +
+'            border-color: #2563EB;\n' +
+'        }\n' +
+'        .btn-unlock {\n' +
+'            width: 100%;\n' +
+'            padding: 13px;\n' +
+'            background: linear-gradient(135deg, #2563EB, #1D4ED8);\n' +
+'            color: white;\n' +
+'            border: none;\n' +
+'            border-radius: 10px;\n' +
+'            font-weight: 600;\n' +
+'            font-size: 14px;\n' +
+'            cursor: pointer;\n' +
+'            display: flex;\n' +
+'            align-items: center;\n' +
+'            justify-content: center;\n' +
+'            gap: 8px;\n' +
+'            box-shadow: 0 4px 14px rgba(37,99,235,0.25);\n' +
+'        }\n' +
+'        .btn-unlock:hover {\n' +
+'            background: linear-gradient(135deg, #1D4ED8, #1E40AF);\n' +
+'        }\n' +
+'        .error-msg {\n' +
+'            color: #DC2626;\n' +
+'            font-size: 12.5px;\n' +
+'            font-weight: 500;\n' +
+'            margin-top: 10px;\n' +
+'            display: none;\n' +
+'        }\n' +
+'        #reportWrapper {\n' +
+'            display: none;\n' +
+'            width: 100%;\n' +
+'            max-width: 900px;\n' +
+'            margin: 0 auto;\n' +
+'        }\n' +
+'        .top-action-bar {\n' +
+'            display: flex;\n' +
+'            justify-content: space-between;\n' +
+'            align-items: center;\n' +
+'            margin-bottom: 20px;\n' +
+'            padding: 14px 20px;\n' +
+'            background: white;\n' +
+'            border-radius: 12px;\n' +
+'            border: 1px solid var(--border);\n' +
+'            box-shadow: 0 2px 8px rgba(0,0,0,0.04);\n' +
+'        }\n' +
+'        @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }\n' +
+'        @keyframes shake { 0%, 100% { transform: translateX(0); } 20%, 60% { transform: translateX(-6px); } 40%, 80% { transform: translateX(6px); } }\n' +
+'        @media print {\n' +
+'            .no-print { display: none !important; }\n' +
+'            body { padding: 0; background: white; }\n' +
+'        }\n' +
+'    </style>\n' +
+'</head>\n' +
+'<body>\n' +
+'    <!-- Decryption Gate Challenge -->\n' +
+'    <div id="lockScreen" class="shield-card">\n' +
+'        <div class="icon-circle">\n' +
+'            <i class="fas fa-shield-alt"></i>\n' +
+'        </div>\n' +
+'        <h2 style="margin:0 0 6px; font-size:20px; font-weight:700;">Confidential AI Narrative Report</h2>\n' +
+'        <p style="margin:0 0 16px; font-size:13px; color:var(--secondary-text);">' + formattedDate + '</p>\n' +
+'        <div style="background:rgba(37,99,235,0.08); border-radius:8px; padding:10px 14px; font-size:12px; color:#2563EB; font-weight:500; margin-bottom:14px; display:inline-flex; align-items:center; gap:6px;">\n' +
+'            <i class="fas fa-lock"></i> Protected with AES-256-GCM Encryption\n' +
+'        </div>\n' +
+'        <p style="font-size:12.5px; color:var(--secondary-text); line-height:1.5; margin:0 0 16px;">This document contains sensitive supply chain metrics, diagrams, and spend authorizations. Enter privacy password to unlock:</p>\n' +
+'        <form onsubmit="event.preventDefault(); unlockReport();">\n' +
+'            <div class="input-group">\n' +
+'                <input type="password" id="inputDecryptPwd" class="pwd-input" placeholder="Enter privacy password..." autofocus required>\n' +
+'                <button type="button" onclick="toggleDecryptEye()" style="position:absolute; right:12px; top:50%; transform:translateY(-50%); border:none; background:none; color:var(--secondary-text); cursor:pointer;">\n' +
+'                    <i class="fas fa-eye" id="decryptEyeIcon"></i>\n' +
+'                </button>\n' +
+'            </div>\n' +
+'            <button type="submit" id="btnUnlock" class="btn-unlock">\n' +
+'                <i class="fas fa-unlock"></i> Unlock &amp; View Report\n' +
+'            </button>\n' +
+'            <div id="decryptErrorMsg" class="error-msg"><i class="fas fa-exclamation-circle"></i> Access Denied: Incorrect privacy password.</div>\n' +
+'        </form>\n' +
+'    </div>\n' +
+'\n' +
+'    <!-- Decrypted Report Content -->\n' +
+'    <div id="reportWrapper">\n' +
+'        <div class="top-action-bar no-print">\n' +
+'            <div style="display:flex; align-items:center; gap:10px;">\n' +
+'                <span style="background:rgba(16,185,129,0.12); color:#10B981; padding:4px 10px; border-radius:12px; font-size:11.5px; font-weight:700;"><i class="fas fa-shield-check"></i> Decrypted</span>\n' +
+'                <span style="font-size:13px; font-weight:600;">GlobalSCM AI Narrative Daily Report</span>\n' +
+'            </div>\n' +
+'            <div style="display:flex; gap:8px;">\n' +
+'                <button type="button" onclick="window.print()" style="padding:7px 14px; background:#2563EB; color:white; border:none; border-radius:8px; font-size:12.5px; font-weight:600; cursor:pointer;"><i class="fas fa-print"></i> Print / PDF</button>\n' +
+'                <button type="button" onclick="lockReportAgain()" style="padding:7px 14px; background:#F1F5F9; color:#475569; border:1px solid #CBD5E1; border-radius:8px; font-size:12.5px; font-weight:600; cursor:pointer;"><i class="fas fa-lock"></i> Lock</button>\n' +
+'            </div>\n' +
+'        </div>\n' +
+'        <div id="decryptedReportContent"></div>\n' +
+'    </div>\n' +
+'\n' +
+'    <script id="encryptedPayload" type="application/json">\n' +
+JSON.stringify(packageData) + '\n' +
+'    <\/script>\n' +
+'\n' +
+'    <script>\n' +
+'        function toggleDecryptEye() {\n' +
+'            var inp = document.getElementById("inputDecryptPwd");\n' +
+'            var ico = document.getElementById("decryptEyeIcon");\n' +
+'            if (inp.type === "password") {\n' +
+'                inp.type = "text";\n' +
+'                ico.className = "fas fa-eye-slash";\n' +
+'            } else {\n' +
+'                inp.type = "password";\n' +
+'                ico.className = "fas fa-eye";\n' +
+'            }\n' +
+'        }\n' +
+'        function lockReportAgain() {\n' +
+'            document.getElementById("reportWrapper").style.display = "none";\n' +
+'            document.getElementById("lockScreen").style.display = "block";\n' +
+'            document.getElementById("inputDecryptPwd").value = "";\n' +
+'            document.getElementById("decryptErrorMsg").style.display = "none";\n' +
+'        }\n' +
+'        async function unlockReport() {\n' +
+'            var pwd = document.getElementById("inputDecryptPwd").value;\n' +
+'            var errEl = document.getElementById("decryptErrorMsg");\n' +
+'            var btn = document.getElementById("btnUnlock");\n' +
+'            errEl.style.display = "none";\n' +
+'            btn.disabled = true;\n' +
+'            btn.innerHTML = "<i class=\'fas fa-spinner fa-spin\'></i> Decrypting...";\n' +
+'            try {\n' +
+'                var rawPkg = document.getElementById("encryptedPayload").textContent;\n' +
+'                var pkg = JSON.parse(rawPkg);\n' +
+'                function hex2buf(hex) {\n' +
+'                    var bytes = new Uint8Array(hex.length / 2);\n' +
+'                    for (var i = 0; i < bytes.length; i++) {\n' +
+'                        bytes[i] = parseInt(hex.substr(i * 2, 2), 16);\n' +
+'                    }\n' +
+'                    return bytes.buffer;\n' +
+'                }\n' +
+'                var salt = hex2buf(pkg.salt);\n' +
+'                var iv = hex2buf(pkg.iv);\n' +
+'                var ciphertext = hex2buf(pkg.ciphertext);\n' +
+'                var enc = new TextEncoder();\n' +
+'                var passKey = await window.crypto.subtle.importKey(\n' +
+'                    "raw", enc.encode(pwd), "PBKDF2", false, ["deriveKey"]\n' +
+'                );\n' +
+'                var aesKey = await window.crypto.subtle.deriveKey(\n' +
+'                    { name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" },\n' +
+'                    passKey,\n' +
+'                    { name: "AES-GCM", length: 256 },\n' +
+'                    false,\n' +
+'                    ["decrypt"]\n' +
+'                );\n' +
+'                var decryptedBuf = await window.crypto.subtle.decrypt(\n' +
+'                    { name: "AES-GCM", iv: iv },\n' +
+'                    aesKey,\n' +
+'                    ciphertext\n' +
+'                );\n' +
+'                var decryptedJson = new TextDecoder().decode(decryptedBuf);\n' +
+'                var doc = JSON.parse(decryptedJson);\n' +
+'                document.getElementById("lockScreen").style.display = "none";\n' +
+'                document.getElementById("reportWrapper").style.display = "block";\n' +
+'                document.getElementById("decryptedReportContent").innerHTML = doc.content_html;\n' +
+'            } catch (e) {\n' +
+'                errEl.style.display = "block";\n' +
+'                var lockBox = document.getElementById("lockScreen");\n' +
+'                lockBox.style.animation = "shake 0.3s ease";\n' +
+'                setTimeout(function(){ lockBox.style.animation = ""; }, 400);\n' +
+'            } finally {\n' +
+'                btn.disabled = false;\n' +
+'                btn.innerHTML = "<i class=\'fas fa-unlock\'></i> Unlock &amp; View Report";\n' +
+'            }\n' +
+'        }\n' +
+'    <\/script>\n' +
+'</body>\n' +
+'</html>';
+
+                // Download file
+                var blob = new Blob([fileHtml], { type: 'text/html;charset=utf-8' });
+                var link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                link.download = 'GlobalSCM-Daily-Narrative-' + targetDate + '-Protected.html';
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+
+                closeDownloadPrivacyModal();
+                alert('Protected report downloaded successfully!\n\nPrivacy Password: ' + pwd1 + '\n\nPlease remember or save this password. It is required to unlock the document.');
+            } catch (err) {
+                alert('Error creating encrypted report: ' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fas fa-lock"></i> Encrypt &amp; Download';
+            }
         }
 
         document.addEventListener('DOMContentLoaded', function() {
@@ -1835,7 +2621,7 @@ try {
 
     <!-- AI Daily Narrative Modal -->
     <div id="aiNarrativeModal" class="modal-overlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.6); z-index:9999; justify-content:center; align-items:center; padding:20px; backdrop-filter:blur(4px);">
-        <div style="background:var(--card); border:1px solid var(--border); border-radius:18px; width:100%; max-width:850px; max-height:92vh; overflow-y:auto; padding:28px; box-shadow:0 25px 50px rgba(0,0,0,0.25); display:flex; flex-direction:column;">
+        <div style="background:var(--card); border:1px solid var(--border); border-radius:18px; width:100%; max-width:870px; max-height:92vh; overflow-y:auto; padding:28px; box-shadow:0 25px 50px rgba(0,0,0,0.25); display:flex; flex-direction:column;">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:18px; border-bottom:1px solid var(--border); padding-bottom:14px;">
                 <div>
                     <div style="display:inline-flex; align-items:center; gap:6px; background:linear-gradient(135deg, rgba(37,99,235,0.1), rgba(124,58,237,0.1)); color:#2563EB; padding:4px 12px; border-radius:20px; font-size:11px; font-weight:700; text-transform:uppercase; margin-bottom:6px;">
@@ -1857,7 +2643,10 @@ try {
                         <i class="fas fa-sync-alt"></i> Generate Narrative
                     </button>
                 </div>
-                <div style="display:flex; gap:8px;">
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <button type="button" onclick="openDownloadPrivacyModal()" class="btn btn-primary btn-sm" style="background: linear-gradient(135deg, #10B981, #059669); border:none; box-shadow: 0 4px 12px rgba(16,185,129,0.25);">
+                        <i class="fas fa-shield-alt"></i> Download Protected Report
+                    </button>
                     <button type="button" onclick="copyNarrativeText()" id="btnCopyNarrative" class="btn btn-outline btn-sm">
                         <i class="fas fa-copy"></i> Copy Narrative
                     </button>
@@ -1876,6 +2665,64 @@ try {
             <div id="aiNarrativeContainer" style="display:block;">
                 <!-- Populated dynamically via JS -->
             </div>
+        </div>
+    </div>
+
+    <!-- AI Download Privacy Password Modal -->
+    <div id="aiDownloadPrivacyModal" class="modal-overlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.65); z-index:10000; justify-content:center; align-items:center; padding:20px; backdrop-filter:blur(5px);">
+        <div style="background:var(--card); border:1px solid var(--border); border-radius:16px; width:100%; max-width:480px; padding:26px; box-shadow:0 25px 50px rgba(0,0,0,0.3); animation:fadeIn 0.25s ease;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:16px;">
+                <div style="display:flex; align-items:center; gap:12px;">
+                    <div style="width:40px; height:40px; border-radius:10px; background:linear-gradient(135deg, rgba(16,185,129,0.15), rgba(5,150,105,0.2)); display:flex; align-items:center; justify-content:center; color:#10B981; font-size:18px;">
+                        <i class="fas fa-lock"></i>
+                    </div>
+                    <div>
+                        <h3 style="margin:0; font-size:17px; font-weight:700; color:var(--text);">Set Privacy Password</h3>
+                        <p style="margin:0; font-size:12px; color:var(--secondary-text);">Encrypted &amp; Protected Document Download</p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeDownloadPrivacyModal()" style="border:none; background:transparent; font-size:22px; color:var(--secondary-text); cursor:pointer;">&times;</button>
+            </div>
+
+            <p style="font-size:13px; color:var(--secondary-text); line-height:1.5; margin-bottom:18px;">
+                Set a privacy password so unauthorized users cannot access or view the operational diagrams, spend figures, and warehouse data without decrypting it first.
+            </p>
+
+            <form onsubmit="event.preventDefault(); encryptAndDownloadReport();">
+                <div style="margin-bottom:14px;">
+                    <label style="display:block; font-size:12px; font-weight:600; margin-bottom:6px; color:var(--text);">Privacy Password *</label>
+                    <div style="position:relative;">
+                        <input type="password" id="privacyPasswordInput" required minlength="4" placeholder="Enter privacy password..." style="width:100%; box-sizing:border-box; padding:10px 40px 10px 14px; border:1px solid var(--border); border-radius:8px; background:var(--bg); color:var(--text); font-size:13px;">
+                        <button type="button" onclick="togglePasswordVisibility('privacyPasswordInput', 'pwdToggleIcon1')" style="position:absolute; right:10px; top:50%; transform:translateY(-50%); border:none; background:none; color:var(--secondary-text); cursor:pointer;">
+                            <i class="fas fa-eye" id="pwdToggleIcon1"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div style="margin-bottom:16px;">
+                    <label style="display:block; font-size:12px; font-weight:600; margin-bottom:6px; color:var(--text);">Confirm Privacy Password *</label>
+                    <div style="position:relative;">
+                        <input type="password" id="privacyPasswordConfirmInput" required minlength="4" placeholder="Re-enter privacy password..." style="width:100%; box-sizing:border-box; padding:10px 40px 10px 14px; border:1px solid var(--border); border-radius:8px; background:var(--bg); color:var(--text); font-size:13px;">
+                        <button type="button" onclick="togglePasswordVisibility('privacyPasswordConfirmInput', 'pwdToggleIcon2')" style="position:absolute; right:10px; top:50%; transform:translateY(-50%); border:none; background:none; color:var(--secondary-text); cursor:pointer;">
+                            <i class="fas fa-eye" id="pwdToggleIcon2"></i>
+                        </button>
+                    </div>
+                </div>
+
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
+                    <button type="button" onclick="generateRandomPasscode()" class="btn btn-outline btn-sm" style="font-size:11.5px; padding:5px 10px;">
+                        <i class="fas fa-key"></i> Generate Passcode
+                    </button>
+                    <span id="privacyStatusMsg" style="font-size:12px; color:#10B981; font-weight:500;"></span>
+                </div>
+
+                <div style="display:flex; justify-content:flex-end; gap:10px;">
+                    <button type="button" onclick="closeDownloadPrivacyModal()" class="btn btn-outline btn-sm">Cancel</button>
+                    <button type="submit" id="btnEncryptDownload" class="btn btn-primary btn-sm" style="background:#10B981; border:none; padding:9px 18px; color:white; font-weight:600;">
+                        <i class="fas fa-lock"></i> Encrypt &amp; Download
+                    </button>
+                </div>
+            </form>
         </div>
     </div>
 </body>
