@@ -16,7 +16,7 @@ if (!function_exists('env')) {
 
                     $parts = explode('=', $line, 2);
                     if (count($parts) === 2) {
-                        $env[trim($parts[0])] = trim($parts[1]);
+                        $env[trim($parts[0])] = trim(trim($parts[1]), "\"'");
                     }
                 }
             }
@@ -65,22 +65,49 @@ if (is_file($envFile)) {
 
         $parts = explode('=', $line, 2);
         if (count($parts) === 2) {
-            $env[trim($parts[0])] = trim($parts[1]);
+            $env[trim($parts[0])] = trim(trim($parts[1]), "\"'");
         }
     }
 }
 
-$driver = getenv('DB_CONNECTION') ?: ($env['DB_CONNECTION'] ?? null);
-$rawDbUrl = getenv('DATABASE_URL') ?: ($env['DATABASE_URL'] ?? (getenv('DB_URL') ?: ($env['DB_URL'] ?? null)));
-$defaultSupabaseUrl = getenv('SUPABASE_DATABASE_URL')
-    ?: ($env['SUPABASE_DATABASE_URL']
-        ?? (getenv('SUPABASE_DB_URL')
-            ?: ($env['SUPABASE_DB_URL']
-                ?? 'postgresql://postgres.zuwwnhwhdhtunigajswd:WrT2AyxJF3ZHDw8F@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres')));
+$isPlaceholderValue = static function ($val): bool {
+    if ($val === null || $val === false) {
+        return true;
+    }
+    $s = trim((string)$val);
+    if ($s === '') {
+        return true;
+    }
+    $lower = strtolower($s);
+    return in_array($lower, [
+        'your_hostforge_prefix_dbname',
+        'your_hostforge_prefix_dbuser',
+        'your_database_password',
+        'your_database_name',
+        'your_database_user',
+    ], true) || str_starts_with($lower, 'your_hostforge_prefix_');
+};
+
+$getDbConfigVal = static function (string $key, ?string $fallback = null) use ($env, $isPlaceholderValue): ?string {
+    $v = getenv($key);
+    if ($v !== false && !$isPlaceholderValue($v)) {
+        return trim((string)$v);
+    }
+    if (isset($env[$key]) && !$isPlaceholderValue($env[$key])) {
+        return trim((string)$env[$key]);
+    }
+    return $fallback;
+};
+
+$driver = $getDbConfigVal('DB_CONNECTION');
+$rawDbUrl = $getDbConfigVal('DATABASE_URL') ?? $getDbConfigVal('DB_URL');
+$defaultSupabaseUrl = $getDbConfigVal('SUPABASE_DATABASE_URL')
+    ?? $getDbConfigVal('SUPABASE_DB_URL')
+    ?? 'postgresql://postgres.zuwwnhwhdhtunigajswd:WrT2AyxJF3ZHDw8F@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres';
 
 // Only use default Supabase cloud connection if driver is pgsql (or unset) and no explicit database credentials were set
 $isExplicitNonPgsql = in_array(strtolower((string)$driver), ['mysql', 'mariadb', 'sqlite'], true);
-$hasExplicitDbConfig = !empty(getenv('DB_HOST')) || !empty($env['DB_HOST']) || !empty(getenv('DB_DATABASE')) || !empty($env['DB_DATABASE']);
+$hasExplicitDbConfig = $getDbConfigVal('DB_HOST') !== null || $getDbConfigVal('DB_DATABASE') !== null;
 
 if (empty($driver) && empty($rawDbUrl) && !$hasExplicitDbConfig) {
     $driver = 'pgsql';
@@ -89,15 +116,15 @@ if (empty($driver) && empty($rawDbUrl) && !$hasExplicitDbConfig) {
     $driver = 'pgsql';
 }
 
-$host = getenv('DB_HOST') ?: ($env['DB_HOST'] ?? ($driver === 'pgsql' ? 'aws-0-ap-northeast-1.pooler.supabase.com' : '127.0.0.1'));
-$port = getenv('DB_PORT') ?: ($env['DB_PORT'] ?? ($driver === 'pgsql' ? '6543' : '3306'));
-$dbName = getenv('DB_DATABASE') ?: ($env['DB_DATABASE'] ?? ($driver === 'pgsql' ? 'postgres' : 'forge'));
-$username = getenv('DB_USERNAME') ?: ($env['DB_USERNAME'] ?? ($driver === 'pgsql' ? 'postgres.zuwwnhwhdhtunigajswd' : 'root'));
-$password = getenv('DB_PASSWORD') ?: ($env['DB_PASSWORD'] ?? ($driver === 'pgsql' ? 'WrT2AyxJF3ZHDw8F' : ''));
+$host = $getDbConfigVal('DB_HOST', $driver === 'pgsql' ? 'aws-0-ap-northeast-1.pooler.supabase.com' : '127.0.0.1');
+$port = $getDbConfigVal('DB_PORT', $driver === 'pgsql' ? '6543' : '3306');
+$dbName = $getDbConfigVal('DB_DATABASE', $driver === 'pgsql' ? 'postgres' : 'forge');
+$username = $getDbConfigVal('DB_USERNAME', $driver === 'pgsql' ? 'postgres.zuwwnhwhdhtunigajswd' : 'root');
+$password = $getDbConfigVal('DB_PASSWORD', $driver === 'pgsql' ? 'WrT2AyxJF3ZHDw8F' : '');
 
 // Support cloud database connection URLs (DB_URL / DATABASE_URL) without hijacking MySQL/MariaDB
 $dbUrl = $rawDbUrl;
-if (!empty($dbUrl) && (!$isExplicitNonPgsql || !empty(getenv('DATABASE_URL')) || !empty($env['DATABASE_URL']))) {
+if (!empty($dbUrl) && (!$isExplicitNonPgsql || $getDbConfigVal('DATABASE_URL') !== null)) {
     $parsedUrl = parse_url($dbUrl);
     if ($parsedUrl) {
         $urlScheme = strtolower($parsedUrl['scheme'] ?? '');
@@ -112,8 +139,17 @@ if (!empty($dbUrl) && (!$isExplicitNonPgsql || !empty(getenv('DATABASE_URL')) ||
         if (!empty($parsedUrl['port'])) $port = (string)$parsedUrl['port'];
         if (!empty($parsedUrl['user'])) $username = urldecode($parsedUrl['user']);
         if (!empty($parsedUrl['pass'])) $password = urldecode($parsedUrl['pass']);
-        if (!empty($parsedUrl['path'])) $dbName = ltrim($parsedUrl['path'], '/');
+        $parsedDbPath = isset($parsedUrl['path']) ? ltrim($parsedUrl['path'], '/') : '';
+        if ($parsedDbPath !== '' && !$isPlaceholderValue($parsedDbPath)) {
+            $dbName = $parsedDbPath;
+        } elseif (in_array(strtolower((string)$driver), ['pgsql', 'postgres', 'postgresql'], true) && ($isPlaceholderValue($dbName) || $dbName === 'forge')) {
+            $dbName = 'postgres';
+        }
     }
+}
+
+if (in_array(strtolower((string)$driver), ['pgsql', 'postgres', 'postgresql'], true) && ($isPlaceholderValue($dbName) || (strpos((string)$host, 'supabase') !== false && $dbName === 'forge'))) {
+    $dbName = 'postgres';
 }
 
 if (!function_exists('initializeSqliteDatabase')) {
