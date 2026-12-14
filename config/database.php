@@ -72,6 +72,11 @@ if (is_file($envFile)) {
 
 $driver = getenv('DB_CONNECTION') ?: ($env['DB_CONNECTION'] ?? null);
 $rawDbUrl = getenv('DATABASE_URL') ?: ($env['DATABASE_URL'] ?? (getenv('DB_URL') ?: ($env['DB_URL'] ?? null)));
+$defaultSupabaseUrl = getenv('SUPABASE_DATABASE_URL')
+    ?: ($env['SUPABASE_DATABASE_URL']
+        ?? (getenv('SUPABASE_DB_URL')
+            ?: ($env['SUPABASE_DB_URL']
+                ?? 'postgresql://postgres.zuwwnhwhdhtunigajswd:WrT2AyxJF3ZHDw8F@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres')));
 
 // Only use default Supabase cloud connection if driver is pgsql (or unset) and no explicit database credentials were set
 $isExplicitNonPgsql = in_array(strtolower((string)$driver), ['mysql', 'mariadb', 'sqlite'], true);
@@ -79,7 +84,7 @@ $hasExplicitDbConfig = !empty(getenv('DB_HOST')) || !empty($env['DB_HOST']) || !
 
 if (empty($driver) && empty($rawDbUrl) && !$hasExplicitDbConfig) {
     $driver = 'pgsql';
-    $rawDbUrl = 'postgresql://postgres.zuwwnhwhdhtunigajswd:WrT2AyxJF3ZHDw8F@aws-0-ap-northeast-1.pooler.supabase.com:6543/postgres';
+    $rawDbUrl = $defaultSupabaseUrl;
 } elseif (empty($driver)) {
     $driver = 'pgsql';
 }
@@ -932,8 +937,9 @@ try {
         $dsnPort = !empty($port) ? $port : (strpos($host, 'supabase') !== false ? '6543' : '5432');
         $dsn = "pgsql:host={$host};port={$dsnPort};dbname={$dbName}";
 
+        $isDotInternal = str_ends_with(strtolower($host), '.internal');
         $isInternal = (
-            str_ends_with($host, '.internal') ||
+            $isDotInternal ||
             $host === 'localhost' ||
             $host === '127.0.0.1' ||
             str_starts_with($host, '10.') ||
@@ -952,6 +958,10 @@ try {
             $dsn .= ";sslmode=prefer";
         }
 
+        if ($isDotInternal) {
+            $dsn .= ';connect_timeout=5';
+        }
+
         try {
             $pdo = new PDO($dsn, $username, $password, [
                 PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
@@ -959,13 +969,44 @@ try {
                 PDO::ATTR_EMULATE_PREPARES => true,
             ]);
         } catch (PDOException $pdoEx) {
-            if (strpos($pdoEx->getMessage(), 'server does not support SSL') !== false) {
+            $errMsg = $pdoEx->getMessage();
+            $isUnreachableInternal = $isDotInternal && (
+                stripos($errMsg, 'could not translate host name') !== false ||
+                stripos($errMsg, 'Name or service not known') !== false ||
+                stripos($errMsg, 'Temporary failure in name resolution') !== false ||
+                stripos($errMsg, 'No address associated with hostname') !== false ||
+                stripos($errMsg, 'Connection refused') !== false ||
+                stripos($errMsg, 'timeout expired') !== false ||
+                stripos($errMsg, 'Network is unreachable') !== false ||
+                stripos($errMsg, 'No route to host') !== false
+            );
+
+            if (strpos($errMsg, 'server does not support SSL') !== false) {
                 $plainDsn = preg_replace('/;sslmode=[^;]+/', '', $dsn) . ';sslmode=disable';
                 $pdo = new PDO($plainDsn, $username, $password, [
                     PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                     PDO::ATTR_EMULATE_PREPARES => true,
                 ]);
+            } elseif ($isUnreachableInternal && !empty($defaultSupabaseUrl)) {
+                error_log("[DATABASE FALLBACK] Internal PostgreSQL host '{$host}' unreachable ({$errMsg}); falling back to Supabase PostgreSQL.");
+                $sbParsed = parse_url($defaultSupabaseUrl);
+                if ($sbParsed && !empty($sbParsed['host'])) {
+                    $host = $sbParsed['host'];
+                    $port = !empty($sbParsed['port']) ? (string)$sbParsed['port'] : '6543';
+                    $dbName = !empty($sbParsed['path']) ? ltrim($sbParsed['path'], '/') : 'postgres';
+                    $username = !empty($sbParsed['user']) ? urldecode($sbParsed['user']) : $username;
+                    $password = isset($sbParsed['pass']) ? urldecode($sbParsed['pass']) : $password;
+
+                    $sbDsn = "pgsql:host={$host};port={$port};dbname={$dbName};sslmode=require";
+                    $pdo = new PDO($sbDsn, $username, $password, [
+                        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                        PDO::ATTR_EMULATE_PREPARES => true,
+                    ]);
+                } else {
+                    throw $pdoEx;
+                }
             } else {
                 throw $pdoEx;
             }
