@@ -41,12 +41,15 @@ $filesToLint = [
     'includes/notifications.php',
     'includes/approval_policy.php',
     'includes/qr_scanner_modal.php',
+    'includes/iot.php',
     'api/notifications.php',
     'api/global-search.php',
     'api/unified-export.php',
     'api/qr-lookup.php',
+    'api/iot-telemetry.php',
     'api/barcode.php',
     'admin/profile.php',
+    'admin/iot-monitor.php',
     'admin/vendor-portal.php',
     'admin/inventory.php',
     'admin/stock-movements.php',
@@ -89,6 +92,7 @@ require_once $root . '/includes/barcode.php';
 require_once $root . '/includes/mailer.php';
 require_once $root . '/includes/notifications.php';
 require_once $root . '/includes/approval_policy.php';
+require_once $root . '/includes/iot.php';
 
 // ---------------------------------------------------------------------------
 // 2. RBAC & PAGE ACCESS MATRIX TESTS
@@ -246,6 +250,41 @@ tsAssert(str_contains($epContent, 'database/migrate.php') && !str_contains($epCo
 $diLines = array_map('trim', file($root . '/.dockerignore', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []);
 tsAssert(!in_array('app', $diLines, true), '.dockerignore keeps app/ (required for app/Services/TotpService.php)');
 tsAssert(is_file($root . '/app/Services/TotpService.php'), 'app/Services/TotpService.php exists for login.php and security.php');
+
+// ---------------------------------------------------------------------------
+// 9. IOT TELEMETRY INGESTION & THRESHOLD BREACH ALERT TESTS
+// ---------------------------------------------------------------------------
+echo "\n[8/8] IoT Telemetry Ingestion, Zone Sync & Breach Alerts\n";
+tsAssert(roleCanAccessPage('iot-monitor.php', 'warehouse_manager') === true, 'warehouse_manager can access iot-monitor.php');
+tsAssert(roleCanAccessPage('iot-monitor.php', 'supplier') === false, 'supplier blocked from iot-monitor.php');
+
+$memPdo->exec("CREATE TABLE warehouse_zones (id INTEGER PRIMARY KEY, temperature REAL)");
+$memPdo->exec("INSERT INTO warehouse_zones VALUES (1, 4.0)");
+$memPdo->exec("CREATE TABLE iot_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, device_uid TEXT UNIQUE, device_name TEXT,
+    device_type TEXT, warehouse_id INTEGER, zone_id INTEGER, shipment_id INTEGER,
+    location_label TEXT, min_threshold REAL, max_threshold REAL, status TEXT,
+    battery_pct INTEGER, last_reading_value REAL, last_reading_unit TEXT,
+    last_humidity REAL, last_latitude REAL, last_longitude REAL,
+    last_seen_at TEXT, is_archived INTEGER DEFAULT 0
+)");
+$memPdo->exec("CREATE TABLE iot_telemetry_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, device_id INTEGER, device_uid TEXT,
+    metric_type TEXT, reading_value REAL, reading_unit TEXT, humidity_pct REAL,
+    latitude REAL, longitude REAL, speed_kmh REAL, rfid_tag TEXT, battery_pct INTEGER,
+    is_alert INTEGER DEFAULT 0, alert_message TEXT, raw_payload TEXT, recorded_at TEXT
+)");
+$memPdo->exec("INSERT INTO iot_devices (device_uid, device_name, device_type, zone_id, min_threshold, max_threshold, status, battery_pct, last_reading_unit, is_archived)
+    VALUES ('ESP32-TEST-01', 'Test Cold Vault', 'temperature_sensor', 1, 2.0, 8.0, 'online', 95, '°C', 0)");
+
+$okRead = iotIngestReading($memPdo, ['device_uid' => 'ESP32-TEST-01', 'temperature' => 5.2, 'humidity_pct' => 60.0, 'battery_pct' => 94]);
+tsAssert($okRead['is_alert'] === false && $okRead['status'] === 'online', 'Normal cold-chain reading stays online without alert');
+$syncedTemp = (float)$memPdo->query("SELECT temperature FROM warehouse_zones WHERE id = 1")->fetchColumn();
+tsAssert(abs($syncedTemp - 5.2) < 0.01, "IoT reading auto-syncs warehouse_zones.temperature to 5.2 (got {$syncedTemp})");
+
+$breachRead = iotIngestReading($memPdo, ['device_uid' => 'ESP32-TEST-01', 'temperature' => 11.8, 'humidity_pct' => 70.0, 'battery_pct' => 92]);
+tsAssert($breachRead['is_alert'] === true && $breachRead['status'] === 'warning', 'Temp > 8.0°C triggers IoT breach alert and warning status');
+tsAssert(getUnreadNotificationsCount($memPdo, 1, 'admin') >= 2, 'IoT breach creates in-app notification for admin');
 
 echo "\n==============================================================\n";
 echo "TEST SUMMARY: {$passed} passed, {$failed} failed\n";

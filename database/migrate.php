@@ -277,6 +277,149 @@ $migrations = [
             }
         },
     ],
+
+    '2026_12_15_006_iot_telemetry_tables' => [
+        'description' => 'Create IoT devices and live telemetry tables for cold-chain sensors, GPS trackers, and RFID gates',
+        'up' => static function (PDO $pdo, bool $isPg, bool $isSqlite): void {
+            if ($isPg) {
+                $pdo->exec("CREATE TABLE IF NOT EXISTS iot_devices (
+                    id BIGSERIAL PRIMARY KEY,
+                    device_uid VARCHAR(80) UNIQUE NOT NULL,
+                    device_name VARCHAR(180) NOT NULL,
+                    device_type VARCHAR(50) NOT NULL DEFAULT 'temperature_sensor',
+                    warehouse_id BIGINT NULL,
+                    zone_id BIGINT NULL,
+                    shipment_id BIGINT NULL,
+                    location_label VARCHAR(180) NULL,
+                    min_threshold NUMERIC(10,2) NULL,
+                    max_threshold NUMERIC(10,2) NULL,
+                    status VARCHAR(30) NOT NULL DEFAULT 'online',
+                    battery_pct INTEGER DEFAULT 100,
+                    firmware_version VARCHAR(40) DEFAULT 'v2.1.0',
+                    last_reading_value NUMERIC(12,2) NULL,
+                    last_reading_unit VARCHAR(20) DEFAULT '°C',
+                    last_humidity NUMERIC(6,2) NULL,
+                    last_latitude NUMERIC(10,6) NULL,
+                    last_longitude NUMERIC(10,6) NULL,
+                    last_seen_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                    is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+                )");
+                $pdo->exec("CREATE TABLE IF NOT EXISTS iot_telemetry_logs (
+                    id BIGSERIAL PRIMARY KEY,
+                    device_id BIGINT NOT NULL,
+                    device_uid VARCHAR(80) NOT NULL,
+                    metric_type VARCHAR(40) NOT NULL DEFAULT 'temperature',
+                    reading_value NUMERIC(12,2) NULL,
+                    reading_unit VARCHAR(20) NULL,
+                    humidity_pct NUMERIC(6,2) NULL,
+                    latitude NUMERIC(10,6) NULL,
+                    longitude NUMERIC(10,6) NULL,
+                    speed_kmh NUMERIC(8,2) NULL,
+                    rfid_tag VARCHAR(120) NULL,
+                    battery_pct INTEGER NULL,
+                    is_alert BOOLEAN NOT NULL DEFAULT FALSE,
+                    alert_message TEXT NULL,
+                    raw_payload TEXT NULL,
+                    recorded_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+                )");
+                $pdo->exec("CREATE INDEX IF NOT EXISTS idx_iot_logs_device_time ON iot_telemetry_logs(device_id, recorded_at DESC)");
+                $pdo->exec("CREATE INDEX IF NOT EXISTS idx_iot_logs_alert ON iot_telemetry_logs(is_alert, recorded_at DESC)");
+            } elseif ($isSqlite) {
+                $pdo->exec("CREATE TABLE IF NOT EXISTS iot_devices (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_uid TEXT UNIQUE NOT NULL,
+                    device_name TEXT NOT NULL,
+                    device_type TEXT NOT NULL DEFAULT 'temperature_sensor',
+                    warehouse_id INTEGER NULL,
+                    zone_id INTEGER NULL,
+                    shipment_id INTEGER NULL,
+                    location_label TEXT NULL,
+                    min_threshold REAL NULL,
+                    max_threshold REAL NULL,
+                    status TEXT NOT NULL DEFAULT 'online',
+                    battery_pct INTEGER DEFAULT 100,
+                    firmware_version TEXT DEFAULT 'v2.1.0',
+                    last_reading_value REAL NULL,
+                    last_reading_unit TEXT DEFAULT '°C',
+                    last_humidity REAL NULL,
+                    last_latitude REAL NULL,
+                    last_longitude REAL NULL,
+                    last_seen_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    is_archived INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )");
+                $pdo->exec("CREATE TABLE IF NOT EXISTS iot_telemetry_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_id INTEGER NOT NULL,
+                    device_uid TEXT NOT NULL,
+                    metric_type TEXT NOT NULL DEFAULT 'temperature',
+                    reading_value REAL NULL,
+                    reading_unit TEXT NULL,
+                    humidity_pct REAL NULL,
+                    latitude REAL NULL,
+                    longitude REAL NULL,
+                    speed_kmh REAL NULL,
+                    rfid_tag TEXT NULL,
+                    battery_pct INTEGER NULL,
+                    is_alert INTEGER NOT NULL DEFAULT 0,
+                    alert_message TEXT NULL,
+                    raw_payload TEXT NULL,
+                    recorded_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )");
+            } else {
+                $pdo->exec("CREATE TABLE IF NOT EXISTS iot_devices (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    device_uid VARCHAR(80) UNIQUE NOT NULL,
+                    device_name VARCHAR(180) NOT NULL,
+                    device_type VARCHAR(50) NOT NULL DEFAULT 'temperature_sensor',
+                    warehouse_id BIGINT NULL,
+                    zone_id BIGINT NULL,
+                    shipment_id BIGINT NULL,
+                    location_label VARCHAR(180) NULL,
+                    min_threshold DECIMAL(10,2) NULL,
+                    max_threshold DECIMAL(10,2) NULL,
+                    status VARCHAR(30) NOT NULL DEFAULT 'online',
+                    battery_pct INT DEFAULT 100,
+                    firmware_version VARCHAR(40) DEFAULT 'v2.1.0',
+                    last_reading_value DECIMAL(12,2) NULL,
+                    last_reading_unit VARCHAR(20) DEFAULT '°C',
+                    last_humidity DECIMAL(6,2) NULL,
+                    last_latitude DECIMAL(10,6) NULL,
+                    last_longitude DECIMAL(10,6) NULL,
+                    last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    is_archived TINYINT(1) NOT NULL DEFAULT 0,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+                $pdo->exec("CREATE TABLE IF NOT EXISTS iot_telemetry_logs (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    device_id BIGINT NOT NULL,
+                    device_uid VARCHAR(80) NOT NULL,
+                    metric_type VARCHAR(40) NOT NULL DEFAULT 'temperature',
+                    reading_value DECIMAL(12,2) NULL,
+                    reading_unit VARCHAR(20) NULL,
+                    humidity_pct DECIMAL(6,2) NULL,
+                    latitude DECIMAL(10,6) NULL,
+                    longitude DECIMAL(10,6) NULL,
+                    speed_kmh DECIMAL(8,2) NULL,
+                    rfid_tag VARCHAR(120) NULL,
+                    battery_pct INT NULL,
+                    is_alert TINYINT(1) NOT NULL DEFAULT 0,
+                    alert_message TEXT NULL,
+                    raw_payload TEXT NULL,
+                    recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+            }
+
+            try {
+                $chk = $pdo->prepare("SELECT 1 FROM system_settings WHERE setting_key = 'iot_ingest_api_key'");
+                $chk->execute();
+                if (!$chk->fetchColumn()) {
+                    $pdo->prepare("INSERT INTO system_settings (setting_key, setting_value, setting_group, description) VALUES ('iot_ingest_api_key', 'ts-iot-live-2026-key', 'iot', 'X-API-Key header token for IoT hardware sensors (ESP32, GPS, RFID)')")->execute();
+                }
+            } catch (Throwable $e) {}
+        },
+    ],
 ];
 
 $appliedCount = 0;

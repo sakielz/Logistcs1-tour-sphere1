@@ -162,10 +162,22 @@ $currentPage = basename($_SERVER['PHP_SELF']);
                 <i class="fas fa-layer-group"></i> Zone &amp; Bin Tracking
                 <?php
                 try {
-                    $stmt = $pdo->query("SELECT COUNT(*) as count FROM warehouse_zones wz JOIN warehouses w ON wz.warehouse_id = w.id WHERE w.is_archived = 0");
+                    $stmt = $pdo->query("SELECT COUNT(*) as count FROM warehouse_zones wz JOIN warehouses w ON wz.warehouse_id = w.id WHERE w.is_archived = FALSE");
                     $count = $stmt->fetch(PDO::FETCH_ASSOC)['count'] ?? 0;
                     if ($count > 0): ?>
                     <span class="badge"><?php echo $count; ?></span>
+                    <?php endif;
+                } catch (Exception $e) {}
+                ?>
+            </a>
+            <a href="iot-monitor.php" class="nav-item sub-nav <?php echo $currentPage === 'iot-monitor.php' ? 'active' : ''; ?>">
+                <i class="fas fa-satellite-dish"></i> IoT Sensors &amp; GPS
+                <?php
+                try {
+                    $stmt = $pdo->query("SELECT COUNT(*) as count FROM iot_devices WHERE is_archived = FALSE");
+                    $iotCnt = $stmt->fetch(PDO::FETCH_ASSOC)['count'] ?? 0;
+                    if ($iotCnt > 0): ?>
+                    <span class="badge" style="background: #10B981;"><?php echo $iotCnt; ?></span>
                     <?php endif;
                 } catch (Exception $e) {}
                 ?>

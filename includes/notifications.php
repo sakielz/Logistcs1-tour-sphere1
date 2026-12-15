@@ -81,30 +81,34 @@ if (!function_exists('createNotification')) {
 
             $emailSent = false;
             if ($sendEmail) {
-                $emails = [];
-                if ($userId !== null && $userId > 0) {
-                    $st = $pdo->prepare("SELECT email FROM users WHERE id = ? LIMIT 1");
-                    $st->execute([$userId]);
-                    $em = $st->fetchColumn();
-                    if ($em) $emails[] = (string)$em;
-                } elseif ($roleTarget !== null && $roleTarget !== '') {
-                    $activeCond = $isPg ? 'is_active = TRUE AND is_archived = FALSE' : 'is_active = 1 AND is_archived = 0';
-                    $st = $pdo->prepare("SELECT email FROM users WHERE LOWER(role) = LOWER(?) AND {$activeCond} LIMIT 5");
-                    $st->execute([$roleTarget]);
-                    $emails = array_filter($st->fetchAll(PDO::FETCH_COLUMN));
-                }
-
-                $html = "<div style='font-family:Arial,sans-serif;max-width:560px;padding:20px;border:1px solid #e5e7eb;border-radius:10px;'>"
-                    . "<h2 style='margin:0 0 8px;color:#2F80ED;'>Tour-Sphere Logistics Alert</h2>"
-                    . "<h3 style='margin:0 0 10px;color:#111827;'>" . htmlspecialchars($title) . "</h3>"
-                    . "<p style='color:#374151;line-height:1.5;'>" . nl2br(htmlspecialchars($message)) . "</p>"
-                    . "</div>";
-
-                foreach ($emails as $recipient) {
-                    $res = sendTransactionalEmail((string)$recipient, "[Tour-Sphere] {$title}", $html);
-                    if (!empty($res['sent'])) {
-                        $emailSent = true;
+                try {
+                    $emails = [];
+                    if ($userId !== null && $userId > 0) {
+                        $st = $pdo->prepare("SELECT email FROM users WHERE id = ? LIMIT 1");
+                        $st->execute([$userId]);
+                        $em = $st->fetchColumn();
+                        if ($em) $emails[] = (string)$em;
+                    } elseif ($roleTarget !== null && $roleTarget !== '') {
+                        $activeCond = $isPg ? 'is_active = TRUE AND is_archived = FALSE' : 'is_active = 1 AND is_archived = 0';
+                        $st = $pdo->prepare("SELECT email FROM users WHERE LOWER(role) = LOWER(?) AND {$activeCond} LIMIT 5");
+                        $st->execute([$roleTarget]);
+                        $emails = array_filter($st->fetchAll(PDO::FETCH_COLUMN));
                     }
+
+                    $html = "<div style='font-family:Arial,sans-serif;max-width:560px;padding:20px;border:1px solid #e5e7eb;border-radius:10px;'>"
+                        . "<h2 style='margin:0 0 8px;color:#2F80ED;'>Tour-Sphere Logistics Alert</h2>"
+                        . "<h3 style='margin:0 0 10px;color:#111827;'>" . htmlspecialchars($title) . "</h3>"
+                        . "<p style='color:#374151;line-height:1.5;'>" . nl2br(htmlspecialchars($message)) . "</p>"
+                        . "</div>";
+
+                    foreach ($emails as $recipient) {
+                        $res = sendTransactionalEmail((string)$recipient, "[Tour-Sphere] {$title}", $html);
+                        if (!empty($res['sent'])) {
+                            $emailSent = true;
+                        }
+                    }
+                } catch (Throwable $mailEx) {
+                    // Never let an email dispatch failure prevent the in-app notification from saving
                 }
             }
 
