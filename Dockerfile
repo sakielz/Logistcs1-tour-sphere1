@@ -27,7 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         zip \
         opcache \
     && a2enmod rewrite headers \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && echo "output_buffering = 4096" > /usr/local/etc/php/conf.d/output-buffering.ini
 
 # Configure Apache DocumentRoot and AllowOverride for .htaccess
 RUN echo '<Directory /var/www/html/>' >> /etc/apache2/apache2.conf \

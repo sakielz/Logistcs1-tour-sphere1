@@ -108,8 +108,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'create') {
     $safety_stock = isset($_POST['safety_stock']) && $_POST['safety_stock'] !== '' ? (int)$_POST['safety_stock'] : $min_stock;
     $quantity_on_hand = $current_stock;
     
-    // Generate barcode - USING THE FUNCTION FROM DATABASE.PHP
-    $barcode = generateBarcode($sku);
+    // Generate clean alphanumeric barcode code (e.g., BAR-SKU-00002)
+    $barcode = generateBarcodeCode($sku);
     
     try {
         $warehouseCheck = $pdo->prepare("SELECT id FROM warehouses WHERE id = ? AND is_archived = 0 AND status = 'active'");
@@ -170,8 +170,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'edit') {
     $status = isset($_POST['status']) ? $_POST['status'] : 'active';
     
     try {
-        $stmt = $pdo->prepare("UPDATE products SET sku = ?, product_name = ?, description = ?, brand = ?, category = ?, item_type = ?, unit_measure = ?, unit_price = ?, unit_cost = ?, reorder_point = ?, reorder_level = ?, reorder_quantity = ?, min_stock = ?, safety_stock = ?, max_stock = ?, status = ? WHERE id = ?");
-        $stmt->execute([$sku, $product_name, $description, $brand, $category, $item_type, $unit_measure, $unit_price, $unit_cost, $reorder_point, $reorder_level, $reorder_quantity, $min_stock, $safety_stock, $max_stock, $status, $id]);
+        $existingBarcodeStmt = $pdo->prepare("SELECT barcode FROM products WHERE id = ?");
+        $existingBarcodeStmt->execute([$id]);
+        $existingBarcode = $existingBarcodeStmt->fetchColumn();
+        $cleanBarcode = normalizeProductBarcodeCode($existingBarcode, $sku, $id);
+
+        $stmt = $pdo->prepare("UPDATE products SET sku = ?, product_name = ?, description = ?, brand = ?, category = ?, item_type = ?, unit_measure = ?, unit_price = ?, unit_cost = ?, reorder_point = ?, reorder_level = ?, reorder_quantity = ?, min_stock = ?, safety_stock = ?, max_stock = ?, barcode = ?, status = ? WHERE id = ?");
+        $stmt->execute([$sku, $product_name, $description, $brand, $category, $item_type, $unit_measure, $unit_price, $unit_cost, $reorder_point, $reorder_level, $reorder_quantity, $min_stock, $safety_stock, $max_stock, $cleanBarcode, $status, $id]);
         logAudit($_SESSION['user_id'], 'update_product', 'inventory', "Updated product: $product_name");
         $_SESSION['success'] = "Product updated successfully!";
         header('Location: inventory.php');
@@ -517,12 +522,32 @@ try {
         }
         foreach ($products as &$product) {
             $product['warehouse_stocks'] = $warehouseStocks[$product['id']] ?? [];
+            if (isCorruptedBarcodeCode($product['barcode'] ?? null)) {
+                $repairedBarcode = generateBarcodeCode((string)($product['sku'] ?? ''), (int)$product['id']);
+                $product['barcode'] = $repairedBarcode;
+                try {
+                    $repairStmt = $pdo->prepare("UPDATE products SET barcode = ? WHERE id = ?");
+                    $repairStmt->execute([$repairedBarcode, (int)$product['id']]);
+                } catch (Throwable $repairEx) {
+                    $repairedBarcode = $repairedBarcode . '-' . (int)$product['id'];
+                    $product['barcode'] = $repairedBarcode;
+                    try {
+                        $repairStmt = $pdo->prepare("UPDATE products SET barcode = ? WHERE id = ?");
+                        $repairStmt->execute([$repairedBarcode, (int)$product['id']]);
+                    } catch (Throwable $ignored) {}
+                }
+            }
         }
         unset($product);
     }
 } catch (PDOException $e) {
     $products = [];
     $error = "Error fetching products: " . $e->getMessage();
+}
+
+$warehouseNameById = [];
+foreach ($warehouses as $whItem) {
+    $warehouseNameById[(string)$whItem['id']] = $whItem['name'] . (!empty($whItem['warehouse_code']) ? ' (' . $whItem['warehouse_code'] . ')' : '');
 }
 
 if ($action === 'export') {
@@ -1214,10 +1239,14 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
         .barcode-display {
             font-family: 'Courier New', monospace;
             font-size: 12px;
-            letter-spacing: 1px;
+            letter-spacing: 0.5px;
             background: transparent;
             padding: 0;
             display: inline-block;
+            max-width: 165px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
 
         .btn-barcode-qr {
@@ -1233,6 +1262,8 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
             color: var(--text);
             font-family: 'Poppins', sans-serif;
             text-align: left;
+            max-width: 210px;
+            white-space: nowrap;
         }
 
         .btn-barcode-qr:hover {
@@ -1245,6 +1276,49 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
         .btn-barcode-qr i {
             color: var(--primary);
             font-size: 14px;
+            flex-shrink: 0;
+        }
+
+        .table-wrapper {
+            width: 100%;
+            overflow-x: auto;
+        }
+
+        .product-details-cell {
+            min-width: 230px;
+            max-width: 340px;
+            line-height: 1.45;
+        }
+
+        .qr-details-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin-top: 12px;
+            text-align: left;
+        }
+
+        .qr-detail-item {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 8px 10px;
+        }
+
+        .qr-detail-label {
+            font-size: 10px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: var(--secondary-text);
+            display: block;
+            margin-bottom: 2px;
+        }
+
+        .qr-detail-value {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--text);
+            word-break: break-word;
         }
         
         .stock-indicator {
@@ -1594,6 +1668,7 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
                     <h2><?php echo $showArchived ? 'Archived Products' : 'Active Products'; ?></h2>
                     <span class="role-badge"><?php echo count($products); ?> products</span>
                 </div>
+                <div class="table-wrapper">
                 <table>
                     <thead>
                         <tr>
@@ -1623,36 +1698,61 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
                         </tr>
                         <?php foreach ($categoryGroup['products'] as $product): 
                             $prodCatNormalized = strtolower(trim($product['category'] ?? ''));
+                            $cleanProductBarcode = normalizeProductBarcodeCode($product['barcode'] ?? null, (string)($product['sku'] ?? ''), (int)$product['id']);
+                            $sStockVal = (int)(($product['safety_stock'] ?? 0) > 0 ? $product['safety_stock'] : $product['min_stock']);
+                            $rLevelVal = (int)(($product['reorder_level'] ?? 0) > 0 ? $product['reorder_level'] : $product['reorder_point']);
+                            $cStockVal = (int)$product['current_stock'];
+                            $stockAlertText = ($sStockVal > 0 && $cStockVal <= $sStockVal)
+                                ? 'Below Safety'
+                                : ($cStockVal <= $rLevelVal ? 'Reorder Point' : 'In Stock');
+                            $unitCostVal = (float)(($product['unit_cost'] ?? 0) > 0 ? $product['unit_cost'] : $product['unit_price']);
+                            $unitLabelVal = !empty($product['unit_measure']) ? $product['unit_measure'] : 'pcs';
+                            $whBreakdownParts = [];
+                            foreach (($product['warehouse_stocks'] ?? []) as $whIdKey => $whQtyVal) {
+                                $whLabel = $warehouseNameById[(string)$whIdKey] ?? ('Warehouse #' . $whIdKey);
+                                $whBreakdownParts[] = $whLabel . ': ' . number_format((int)$whQtyVal) . ' ' . $unitLabelVal;
+                            }
                         ?>
                         <tr class="inventory-product-row" data-category="<?php echo htmlspecialchars($prodCatNormalized, ENT_QUOTES); ?>" data-category-display="<?php echo htmlspecialchars(trim($product['category'] ?? ''), ENT_QUOTES); ?>">
-                            <td><span class="role-badge">#<?php echo (int)$product['id']; ?></span></td>
-                            <td><strong><?php echo htmlspecialchars($product['sku']); ?></strong></td>
-                            <td>
-                                <div><?php echo htmlspecialchars($product['product_name']); ?></div>
-                                <div style="font-size: 12px; color: var(--secondary-text);">
-                                    <?php if (!empty($product['brand'])): ?>Brand: <?php echo htmlspecialchars($product['brand']); ?> &middot; <?php endif; ?>
+                            <td style="white-space: nowrap;"><span class="role-badge">#<?php echo (int)$product['id']; ?></span></td>
+                            <td style="white-space: nowrap;"><strong><?php echo htmlspecialchars($product['sku']); ?></strong></td>
+                            <td class="product-details-cell">
+                                <div style="font-weight: 600;"><?php echo htmlspecialchars($product['product_name']); ?></div>
+                                <?php if (!empty($product['brand']) || !empty($product['description'])): ?>
+                                <div style="font-size: 12px; color: var(--secondary-text); margin-top: 2px;">
+                                    <?php if (!empty($product['brand'])): ?>Brand: <?php echo htmlspecialchars($product['brand']); ?><?php if (!empty($product['description'])): ?> &middot; <?php endif; ?><?php endif; ?>
                                     <?php echo htmlspecialchars($product['description'] ?? ''); ?>
                                 </div>
+                                <?php endif; ?>
                             </td>
-                            <td>
+                            <td style="white-space: nowrap;">
                                 <?php 
                                 $productBarcodeData = [
                                     'id' => (int)$product['id'],
-                                    'sku' => $product['sku'],
-                                    'product_name' => $product['product_name'],
-                                    'barcode' => !empty($product['barcode']) ? $product['barcode'] : $product['sku'],
-                                    'category' => $product['category'] ?? '',
-                                    'brand' => $product['brand'] ?? '',
+                                    'sku' => (string)$product['sku'],
+                                    'product_name' => (string)$product['product_name'],
+                                    'barcode' => $cleanProductBarcode,
+                                    'category' => (string)($product['category'] ?? 'Uncategorized'),
+                                    'brand' => (string)($product['brand'] ?? ''),
+                                    'description' => (string)($product['description'] ?? ''),
+                                    'item_type' => ucfirst(str_replace('_', ' ', (string)($product['item_type'] ?? 'general'))),
+                                    'unit_cost' => number_format($unitCostVal, 2),
                                     'price' => number_format((float)$product['unit_price'], 2),
-                                    'stock' => (int)$product['current_stock'],
-                                    'unit' => $product['unit_measure'] ?? 'pcs'
+                                    'stock' => $cStockVal,
+                                    'unit' => $unitLabelVal,
+                                    'reorder_level' => $rLevelVal,
+                                    'safety_stock' => $sStockVal,
+                                    'stock_alert' => $stockAlertText,
+                                    'status' => ucfirst((string)($product['status'] ?? 'active')),
+                                    'warehouses' => !empty($whBreakdownParts) ? implode(' | ', $whBreakdownParts) : 'Not assigned',
+                                    'next_expiry' => (string)($product['next_expiry'] ?? '')
                                 ];
                                 ?>
                                 <button type="button" class="btn-barcode-qr" 
                                     onclick="openBarcodeModal(<?php echo htmlspecialchars(json_encode($productBarcodeData, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP), ENT_QUOTES, 'UTF-8'); ?>)"
-                                    title="Click to view &amp; scan Barcode / QR Code">
+                                    title="Click to view &amp; scan Barcode / QR Code and Product Details">
                                     <i class="fas fa-qrcode"></i>
-                                    <span class="barcode-display"><?php echo htmlspecialchars($product['barcode'] ?: $product['sku']); ?></span>
+                                    <span class="barcode-display"><?php echo htmlspecialchars($cleanProductBarcode); ?></span>
                                 </button>
                             </td>
                             <td>
@@ -1749,6 +1849,7 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
                         <?php endif; ?>
                     </tbody>
                 </table>
+                </div>
             </div>
             <div class="table-container" style="margin-top:24px;">
                 <div class="table-header">
@@ -2080,43 +2181,70 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
 
     <!-- Barcode & QR Code Modal -->
     <div id="barcodeModal" class="modal-overlay" style="display: none;">
-        <div class="modal" style="max-width: 480px; text-align: center;">
+        <div class="modal" style="max-width: 560px; text-align: center;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-                <h3 style="margin: 0; font-size: 17px;"><i class="fas fa-qrcode" style="color: var(--primary);"></i> Product Barcode & QR Code</h3>
-                <button type="button" onclick="closeBarcodeModal()" style="border: none; background: transparent; font-size: 18px; color: var(--secondary-text); cursor: pointer;">&times;</button>
+                <h3 style="margin: 0; font-size: 17px;"><i class="fas fa-qrcode" style="color: var(--primary);"></i> Product Barcode, QR Code &amp; Details</h3>
+                <button type="button" onclick="closeBarcodeModal()" style="border: none; background: transparent; font-size: 20px; color: var(--secondary-text); cursor: pointer;">&times;</button>
             </div>
             
             <div style="background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 18px; margin-bottom: 16px;">
-                <h4 id="qrModalProdName" style="margin: 0 0 4px; font-size: 16px; color: var(--text);"></h4>
-                <div style="display: flex; justify-content: center; gap: 12px; font-size: 12px; color: var(--secondary-text); margin-bottom: 14px;">
-                    <span id="qrModalSku" style="font-weight: 600; color: var(--primary);"></span>
-                    <span>•</span>
-                    <span id="qrModalCategory"></span>
-                    <span>•</span>
-                    <span id="qrModalPrice" style="font-weight: 600; color: #27AE60;"></span>
+                <div style="display: flex; justify-content: center; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
+                    <span id="qrModalItemId" class="role-badge" style="font-size: 11px;"></span>
+                    <h4 id="qrModalProdName" style="margin: 0; font-size: 17px; color: var(--text);"></h4>
+                    <span id="qrModalStatus" class="status-badge status-active" style="font-size: 11px;"></span>
                 </div>
+                <div style="display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--secondary-text); margin-bottom: 8px;">
+                    <span id="qrModalSku" style="font-weight: 600; color: var(--primary);"></span>
+                    <span>&bull;</span>
+                    <span id="qrModalCategory"></span>
+                    <span id="qrModalBrandSep">&bull;</span>
+                    <span id="qrModalBrand"></span>
+                </div>
+                <p id="qrModalDescription" style="font-size: 12px; color: var(--secondary-text); margin: 0 0 14px; line-height: 1.45;"></p>
 
                 <!-- QR Code Box -->
-                <div style="background: #ffffff; display: inline-block; padding: 12px; border-radius: 10px; border: 1px solid #E5E7EB; box-shadow: 0 4px 10px rgba(0,0,0,0.05); margin-bottom: 12px;">
-                    <img id="qrModalImg" src="" alt="QR Code" style="width: 180px; height: 180px; display: block;">
+                <div style="background: #ffffff; display: inline-block; padding: 12px; border-radius: 10px; border: 1px solid #E5E7EB; box-shadow: 0 4px 10px rgba(0,0,0,0.05); margin-bottom: 8px;">
+                    <img id="qrModalImg" src="" alt="QR Code" style="width: 190px; height: 190px; display: block;">
                 </div>
                 <div style="font-size: 11px; color: var(--secondary-text); margin-bottom: 12px;">
-                    Scan with any mobile camera or PDA scanner to look up inventory data instantly.
+                    Scan with any mobile camera or PDA scanner to view full product details instantly.
                 </div>
 
                 <!-- 1D Barcode Box -->
-                <div style="background: #ffffff; padding: 10px; border-radius: 8px; border: 1px solid #E5E7EB;">
-                    <img id="barcodeModalImg" src="" alt="1D Barcode" style="max-width: 90%; height: 42px; display: block; margin: 0 auto;">
-                    <div id="barcodeModalCodeText" style="font-family: monospace; font-size: 13px; font-weight: 700; letter-spacing: 2px; color: #111827; margin-top: 4px;"></div>
+                <div style="background: #ffffff; padding: 10px 12px; border-radius: 8px; border: 1px solid #E5E7EB;">
+                    <img id="barcodeModalImg" src="" alt="1D Barcode" style="max-width: 90%; height: 44px; display: block; margin: 0 auto;">
+                    <div id="barcodeModalCodeText" style="font-family: monospace; font-size: 13px; font-weight: 700; letter-spacing: 2px; color: #111827; margin-top: 5px; word-break: break-all;"></div>
                 </div>
 
-                <div style="display: flex; justify-content: space-between; font-size: 12px; margin-top: 12px; color: var(--secondary-text);">
-                    <span>Stock: <strong id="qrModalStock" style="color: var(--text);"></strong></span>
-                    <span>Verified Logistics System</span>
+                <!-- Complete Product Details Grid -->
+                <div class="qr-details-grid">
+                    <div class="qr-detail-item">
+                        <span class="qr-detail-label">Unit Cost / Price</span>
+                        <span class="qr-detail-value" id="qrModalPrice"></span>
+                    </div>
+                    <div class="qr-detail-item">
+                        <span class="qr-detail-label">On-Hand Stock</span>
+                        <span class="qr-detail-value" id="qrModalStock"></span>
+                    </div>
+                    <div class="qr-detail-item">
+                        <span class="qr-detail-label">Reorder / Safety Stock</span>
+                        <span class="qr-detail-value" id="qrModalLevels"></span>
+                    </div>
+                    <div class="qr-detail-item">
+                        <span class="qr-detail-label">Item Type &amp; Alert</span>
+                        <span class="qr-detail-value" id="qrModalTypeAlert"></span>
+                    </div>
+                    <div class="qr-detail-item" style="grid-column: span 2;">
+                        <span class="qr-detail-label">Warehouse Stock</span>
+                        <span class="qr-detail-value" id="qrModalWarehouses"></span>
+                    </div>
                 </div>
             </div>
 
-            <div style="display: flex; justify-content: flex-end; gap: 10px;">
+            <div style="display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap;">
+                <button type="button" onclick="copyBarcodeCode()" id="copyBarcodeBtn" class="btn btn-outline">
+                    <i class="fas fa-copy"></i> Copy Code
+                </button>
                 <button type="button" onclick="closeBarcodeModal()" class="btn btn-outline">Close</button>
                 <button type="button" onclick="printBarcodeLabel()" class="btn btn-primary">
                     <i class="fas fa-print"></i> Print Sticker Label
@@ -2411,23 +2539,119 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
 
         // ── Barcode & QR Code Modal ──────────────────────────────────────────
         var activeProductLabelData = null;
+
+        function escapeQrHtml(str) {
+            return String(str == null ? '' : str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         function openBarcodeModal(data) {
             activeProductLabelData = data;
-            document.getElementById('qrModalProdName').textContent = data.product_name;
-            document.getElementById('qrModalSku').textContent = 'SKU: ' + data.sku;
-            document.getElementById('qrModalPrice').textContent = '₱' + data.price;
-            document.getElementById('qrModalStock').textContent = Number(data.stock).toLocaleString() + ' ' + (data.unit || 'pcs');
-            document.getElementById('qrModalCategory').textContent = data.category || 'General';
+            document.getElementById('qrModalItemId').textContent = '#' + data.id;
+            document.getElementById('qrModalProdName').textContent = data.product_name || 'Unnamed Product';
+            document.getElementById('qrModalSku').textContent = 'SKU: ' + (data.sku || 'N/A');
+            document.getElementById('qrModalCategory').textContent = data.category || 'Uncategorized';
+
+            var statusEl = document.getElementById('qrModalStatus');
+            statusEl.textContent = data.status || 'Active';
+            statusEl.className = 'status-badge ' + ((data.status || '').toLowerCase() === 'active' ? 'status-active' : 'status-inactive');
+
+            var brandEl = document.getElementById('qrModalBrand');
+            var brandSepEl = document.getElementById('qrModalBrandSep');
+            if (data.brand) {
+                brandEl.textContent = 'Brand: ' + data.brand;
+                brandEl.style.display = 'inline';
+                brandSepEl.style.display = 'inline';
+            } else {
+                brandEl.style.display = 'none';
+                brandSepEl.style.display = 'none';
+            }
+
+            var descEl = document.getElementById('qrModalDescription');
+            if (data.description) {
+                descEl.textContent = data.description;
+                descEl.style.display = 'block';
+            } else {
+                descEl.textContent = '';
+                descEl.style.display = 'none';
+            }
+
+            document.getElementById('qrModalPrice').textContent = 'Cost: ₱' + (data.unit_cost || data.price) + ' | Price: ₱' + data.price;
+            document.getElementById('qrModalStock').textContent = Number(data.stock || 0).toLocaleString() + ' ' + (data.unit || 'pcs');
+            document.getElementById('qrModalLevels').textContent = 'Reorder: ' + Number(data.reorder_level || 0).toLocaleString() + ' | Safety: ' + Number(data.safety_stock || 0).toLocaleString();
+            document.getElementById('qrModalTypeAlert').textContent = (data.item_type || 'General') + ' • ' + (data.stock_alert || 'In Stock');
+            var whText = data.warehouses || 'Not assigned';
+            if (data.next_expiry) {
+                whText += ' • Next Expiry: ' + data.next_expiry;
+            }
+            document.getElementById('qrModalWarehouses').textContent = whText;
             document.getElementById('barcodeModalCodeText').textContent = data.barcode;
 
-            // Generate clean QR Server payload
-            var qrPayload = encodeURIComponent('TOURSPHERE|PROD|' + data.sku + '|BC:' + data.barcode + '|PHP' + data.price);
-            document.getElementById('qrModalImg').src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + qrPayload;
+            // Build complete, human-readable product details payload for mobile/PDA QR scanning
+            var descShort = (data.description || '').trim();
+            if (descShort.length > 120) {
+                descShort = descShort.substring(0, 117) + '...';
+            }
+            var qrLines = [
+                'Tour-Sphere Inventory',
+                'Item ID: #' + data.id,
+                'SKU: ' + data.sku,
+                'Barcode: ' + data.barcode,
+                'Product: ' + data.product_name
+            ];
+            if (data.brand) qrLines.push('Brand: ' + data.brand);
+            if (data.category) qrLines.push('Category: ' + data.category);
+            if (descShort) qrLines.push('Details: ' + descShort);
+            qrLines.push('Cost: PHP ' + (data.unit_cost || data.price) + ' | Price: PHP ' + data.price);
+            qrLines.push('Stock: ' + Number(data.stock || 0).toLocaleString() + ' ' + (data.unit || 'pcs') + ' (' + (data.stock_alert || 'In Stock') + ')');
+            if (data.warehouses && data.warehouses !== 'Not assigned') qrLines.push('Warehouse: ' + data.warehouses);
+            qrLines.push('Status: ' + (data.status || 'Active'));
 
-            // Generate standard Code128 1D Barcode image
-            document.getElementById('barcodeModalImg').src = 'https://bwipjs-api.metafloor.com/?bcid=code128&text=' + encodeURIComponent(data.barcode) + '&scale=2&height=10&includetext=0';
+            var qrText = qrLines.join('\n');
+            var qrPayload = encodeURIComponent(qrText);
+
+            var qrImg = document.getElementById('qrModalImg');
+            qrImg.dataset.fallbackUsed = '0';
+            qrImg.onerror = function() {
+                if (this.dataset.fallbackUsed === '0') {
+                    this.dataset.fallbackUsed = '1';
+                    this.src = 'https://quickchart.io/qr?size=240&margin=2&text=' + qrPayload;
+                }
+            };
+            qrImg.src = 'https://api.qrserver.com/v1/create-qr-code/?size=240x240&ecc=M&margin=8&data=' + qrPayload;
+
+            // Generate standard Code128 1D Barcode image with graceful fallback
+            var bcImg = document.getElementById('barcodeModalImg');
+            bcImg.style.display = 'block';
+            bcImg.dataset.fallbackUsed = '0';
+            bcImg.onerror = function() {
+                if (this.dataset.fallbackUsed === '0') {
+                    this.dataset.fallbackUsed = '1';
+                    this.src = 'https://barcodeapi.org/api/128/' + encodeURIComponent(data.barcode);
+                } else {
+                    this.style.display = 'none';
+                }
+            };
+            bcImg.src = 'https://bwipjs-api.metafloor.com/?bcid=code128&text=' + encodeURIComponent(data.barcode) + '&scale=2&height=10&includetext=0';
 
             document.getElementById('barcodeModal').style.display = 'flex';
+        }
+
+        function copyBarcodeCode() {
+            if (!activeProductLabelData || !activeProductLabelData.barcode) return;
+            var btn = document.getElementById('copyBarcodeBtn');
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(activeProductLabelData.barcode).then(function() {
+                    if (btn) {
+                        btn.innerHTML = '<i class="fas fa-check"></i> Copied';
+                        setTimeout(function() { btn.innerHTML = '<i class="fas fa-copy"></i> Copy Code'; }, 1500);
+                    }
+                });
+            }
         }
 
         function closeBarcodeModal() {
@@ -2438,36 +2662,46 @@ $inventoryExportQuery = http_build_query($inventoryExportParams);
             if (!activeProductLabelData) return;
             var d = activeProductLabelData;
             var qrSrc = document.getElementById('qrModalImg').src;
-            var bcSrc = document.getElementById('barcodeModalImg').src;
+            var bcImgEl = document.getElementById('barcodeModalImg');
+            var bcSrc = (bcImgEl && bcImgEl.style.display !== 'none') ? bcImgEl.src : '';
 
-            var printWin = window.open('', '_blank', 'width=500,height=600');
+            var printWin = window.open('', '_blank', 'width=520,height=680');
             if (!printWin) {
                 alert('Please allow popups to print barcode sticker label.');
                 return;
             }
 
+            var metaDetails = [];
+            if (d.brand) metaDetails.push('Brand: ' + escapeQrHtml(d.brand));
+            if (d.category) metaDetails.push('Category: ' + escapeQrHtml(d.category));
+
             printWin.document.write(
-                '<!DOCTYPE html><html><head><title>Product Label - ' + d.sku + '</title>' +
+                '<!DOCTYPE html><html><head><title>Product Label - ' + escapeQrHtml(d.sku) + '</title>' +
                 '<style>' +
                 'body { font-family: "Segoe UI", Arial, sans-serif; margin: 0; padding: 20px; display: flex; justify-content: center; align-items: center; min-height: 100vh; background: #f4f4f4; }' +
-                '.label-sticker { width: 340px; padding: 20px; border: 2px dashed #333; background: #fff; border-radius: 10px; text-align: center; box-sizing: border-box; }' +
+                '.label-sticker { width: 360px; padding: 20px; border: 2px dashed #333; background: #fff; border-radius: 10px; text-align: center; box-sizing: border-box; }' +
                 '.brand-header { font-size: 11px; text-transform: uppercase; letter-spacing: 1.5px; color: #666; font-weight: 700; margin-bottom: 6px; }' +
                 '.prod-name { font-size: 16px; font-weight: 700; margin: 0 0 4px; color: #111; }' +
-                '.prod-sku { font-size: 12px; font-family: monospace; color: #2F80ED; font-weight: 700; margin-bottom: 12px; }' +
+                '.prod-sku { font-size: 12px; font-family: monospace; color: #2F80ED; font-weight: 700; margin-bottom: 4px; }' +
+                '.prod-sub { font-size: 11px; color: #555; margin-bottom: 6px; }' +
+                '.prod-desc { font-size: 11px; color: #666; margin-bottom: 10px; line-height: 1.35; }' +
                 '.qr-wrap { display: inline-block; padding: 8px; background: #fff; border: 1px solid #eee; border-radius: 8px; margin-bottom: 10px; }' +
-                '.qr-wrap img { width: 140px; height: 140px; display: block; }' +
+                '.qr-wrap img { width: 150px; height: 150px; display: block; }' +
                 '.bc-wrap img { width: 90%; height: 45px; display: block; margin: 0 auto; }' +
                 '.bc-text { font-family: monospace; font-size: 12px; font-weight: 700; letter-spacing: 2px; margin-top: 3px; color: #222; }' +
-                '.meta-row { display: flex; justify-content: space-between; border-top: 1px solid #eee; padding-top: 10px; margin-top: 10px; font-size: 11px; color: #555; }' +
+                '.meta-row { display: flex; justify-content: space-between; border-top: 1px solid #eee; padding-top: 8px; margin-top: 8px; font-size: 11px; color: #444; text-align: left; gap: 8px; }' +
                 '@media print { body { background: #fff; padding: 0; } .label-sticker { border: 1px solid #000; } }' +
                 '</style></head><body>' +
                 '<div class="label-sticker">' +
                 '  <div class="brand-header">Tour-Sphere Logistics Product Label</div>' +
-                '  <div class="prod-name">' + d.product_name + '</div>' +
-                '  <div class="prod-sku">' + d.sku + '</div>' +
-                '  <div class="qr-wrap"><img src="' + qrSrc + '" alt="QR Code"></div>' +
-                '  <div class="bc-wrap"><img src="' + bcSrc + '" alt="Barcode"><div class="bc-text">' + d.barcode + '</div></div>' +
-                '  <div class="meta-row"><span>Unit Price: ₱' + d.price + '</span><span>Stock: ' + d.stock + ' ' + (d.unit || 'pcs') + '</span></div>' +
+                '  <div class="prod-name">' + escapeQrHtml(d.product_name) + '</div>' +
+                '  <div class="prod-sku">#' + escapeQrHtml(d.id) + ' &bull; ' + escapeQrHtml(d.sku) + '</div>' +
+                (metaDetails.length ? '  <div class="prod-sub">' + metaDetails.join(' &bull; ') + '</div>' : '') +
+                (d.description ? '  <div class="prod-desc">' + escapeQrHtml(d.description) + '</div>' : '') +
+                '  <div class="qr-wrap"><img src="' + escapeQrHtml(qrSrc) + '" alt="QR Code"></div>' +
+                '  <div class="bc-wrap">' + (bcSrc ? '<img src="' + escapeQrHtml(bcSrc) + '" alt="Barcode">' : '') + '<div class="bc-text">' + escapeQrHtml(d.barcode) + '</div></div>' +
+                '  <div class="meta-row"><span>Cost: ₱' + escapeQrHtml(d.unit_cost || d.price) + ' | Price: ₱' + escapeQrHtml(d.price) + '</span><span>Stock: ' + escapeQrHtml(d.stock) + ' ' + escapeQrHtml(d.unit || 'pcs') + '</span></div>' +
+                (d.warehouses ? '  <div class="meta-row" style="justify-content:center;"><span>' + escapeQrHtml(d.warehouses) + '</span></div>' : '') +
                 '</div>' +
                 '<script>window.onload = function(){ window.print(); };<\/script>' +
                 '</body></html>'

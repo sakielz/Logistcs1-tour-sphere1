@@ -5,6 +5,7 @@
  */
 
 require_once '../config/database.php';
+require_once '../includes/barcode.php';
 
 // Set headers
 header('Content-Type: application/json');
@@ -129,30 +130,32 @@ function generateTextBarcode($code) {
 /**
  * Generate serial number
  */
-function generateSerialNumber($productId) {
-    global $pdo;
-    
-    try {
-        $stmt = $pdo->prepare("SELECT serial_number_prefix, last_serial_number FROM products WHERE id = ?");
-        $stmt->execute([$productId]);
-        $product = $stmt->fetch(PDO::FETCH_ASSOC);
+if (!function_exists('generateSerialNumber')) {
+    function generateSerialNumber($productId) {
+        global $pdo;
         
-        if ($product) {
-            $prefix = !empty($product['serial_number_prefix']) ? $product['serial_number_prefix'] : 'SN';
-            $last = !empty($product['last_serial_number']) ? (int)$product['last_serial_number'] : 0;
-            $newSerial = $last + 1;
+        try {
+            $stmt = $pdo->prepare("SELECT serial_number_prefix, last_serial_number FROM products WHERE id = ?");
+            $stmt->execute([$productId]);
+            $product = $stmt->fetch(PDO::FETCH_ASSOC);
             
-            // Update last serial number
-            $stmt = $pdo->prepare("UPDATE products SET last_serial_number = ? WHERE id = ?");
-            $stmt->execute([$newSerial, $productId]);
-            
-            return $prefix . str_pad($newSerial, 6, '0', STR_PAD_LEFT);
+            if ($product) {
+                $prefix = !empty($product['serial_number_prefix']) ? $product['serial_number_prefix'] : 'SN';
+                $last = !empty($product['last_serial_number']) ? (int)$product['last_serial_number'] : 0;
+                $newSerial = $last + 1;
+                
+                // Update last serial number
+                $stmt = $pdo->prepare("UPDATE products SET last_serial_number = ? WHERE id = ?");
+                $stmt->execute([$newSerial, $productId]);
+                
+                return $prefix . str_pad($newSerial, 6, '0', STR_PAD_LEFT);
+            }
+        } catch (Exception $e) {
+            // If there's an error, generate a random serial
         }
-    } catch (Exception $e) {
-        // If there's an error, generate a random serial
+        
+        return 'SN' . str_pad(mt_rand(1, 999999), 6, '0', STR_PAD_LEFT);
     }
-    
-    return 'SN' . str_pad(mt_rand(1, 999999), 6, '0', STR_PAD_LEFT);
 }
 
 // Handle different actions
@@ -178,7 +181,7 @@ try {
                     $product = $stmt->fetch(PDO::FETCH_ASSOC);
                     
                     if ($product) {
-                        $code = !empty($product['barcode']) ? $product['barcode'] : $product['sku'];
+                        $code = normalizeProductBarcodeCode($product['barcode'] ?? null, (string)($product['sku'] ?? ''), (int)$productId);
                         $productName = $product['product_name'];
                     }
                 } catch (Exception $e) {
@@ -278,7 +281,8 @@ try {
                     exit();
                 }
                 
-                $code = !empty($product['barcode']) ? $product['barcode'] : $product['sku'];
+                $code = normalizeProductBarcodeCode($product['barcode'] ?? null, (string)($product['sku'] ?? ''), (int)$productId);
+                $product['barcode'] = $code;
                 $barcodeImage = generateBarcodeImage($code);
                 
                 echo json_encode([

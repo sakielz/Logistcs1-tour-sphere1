@@ -174,7 +174,67 @@ class BarcodeGenerator {
 }
 
 /**
- * Helper function to generate barcode
+ * Detect corrupted barcode values (e.g., base64-encoded PNG/HTML accidentally saved into products.barcode)
+ */
+if (!function_exists('isCorruptedBarcodeCode')) {
+    function isCorruptedBarcodeCode($barcode): bool {
+        if ($barcode === null || $barcode === false) {
+            return true;
+        }
+        $val = trim((string)$barcode);
+        if ($val === '' || strlen($val) > 64) {
+            return true;
+        }
+        $lower = strtolower($val);
+        if (
+            str_starts_with($val, 'PGRpdi') ||
+            str_starts_with($val, 'iVBORw0KGgo') ||
+            str_starts_with($lower, 'data:image') ||
+            str_contains($lower, '<div') ||
+            str_contains($lower, '<img') ||
+            str_contains($lower, '<svg') ||
+            preg_match('/[\r\n<>]/', $val)
+        ) {
+            return true;
+        }
+        // Long base64-like strings containing base64 padding/symbols
+        if (strlen($val) > 24 && preg_match('/[=\/+]/', $val)) {
+            return true;
+        }
+        return false;
+    }
+}
+
+/**
+ * Generate a clean, scannable alphanumeric barcode identifier code (e.g., BAR-SKU-00002)
+ */
+if (!function_exists('generateBarcodeCode')) {
+    function generateBarcodeCode(string $sku, ?int $productId = null): string {
+        $cleanSku = preg_replace('/[^A-Za-z0-9_-]/', '', strtoupper(trim($sku)));
+        if ($cleanSku === '') {
+            $suffix = $productId !== null && $productId > 0
+                ? str_pad((string)$productId, 5, '0', STR_PAD_LEFT)
+                : str_pad((string)mt_rand(1, 99999), 5, '0', STR_PAD_LEFT);
+            $cleanSku = 'ITEM-' . $suffix;
+        }
+        return 'BAR-' . $cleanSku;
+    }
+}
+
+/**
+ * Return a clean barcode code, replacing missing or corrupted values with a valid code derived from SKU
+ */
+if (!function_exists('normalizeProductBarcodeCode')) {
+    function normalizeProductBarcodeCode($barcode, string $sku, ?int $productId = null): string {
+        if (!isCorruptedBarcodeCode($barcode)) {
+            return trim((string)$barcode);
+        }
+        return generateBarcodeCode($sku, $productId);
+    }
+}
+
+/**
+ * Helper function to generate barcode image (base64)
  */
 function generateBarcode($code, $type = 'CODE128', $width = 200, $height = 80) {
     $generator = new BarcodeGenerator();
@@ -193,7 +253,7 @@ function generateProductBarcode($productId) {
         $product = $stmt->fetch(PDO::FETCH_ASSOC);
         
         if ($product) {
-            $code = !empty($product['barcode']) ? $product['barcode'] : $product['sku'];
+            $code = normalizeProductBarcodeCode($product['barcode'] ?? null, (string)($product['sku'] ?? ''), (int)$productId);
             return generateBarcode($code);
         }
     } catch (Exception $e) {
