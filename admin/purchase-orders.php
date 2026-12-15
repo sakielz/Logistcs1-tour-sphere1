@@ -2,8 +2,12 @@
 // admin/purchase-orders.php
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/approval_policy.php';
+require_once __DIR__ . '/../includes/notifications.php';
 
 requireAuth(['admin','procurement_officer']);
+$approvedFinanceBudgets = getApprovedFinanceBudgets($pdo);
+$poApprovalThreshold = getHighValueApprovalThreshold($pdo);
 
 // Define color constants if not already defined
 if (!defined('COLOR_PRIMARY')) define('COLOR_PRIMARY', '#2F80ED');
@@ -284,13 +288,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'create') {
         // Update subtotal, tax (12% VAT), and total
         $tax_amount = round($subtotal * 0.12, 2);
         $total_amount = $subtotal + $tax_amount;
-        $stmt = $pdo->prepare("UPDATE purchase_orders SET subtotal = ?, tax_amount = ?, total_amount = ? WHERE id = ?");
-        $stmt->execute([$subtotal, $tax_amount, $total_amount, $po_id]);
+        $budgetRequestId = !empty($_POST['budget_request_id']) ? (int)$_POST['budget_request_id'] : null;
+
+        // Enforce Finance Budget allocation if linked
+        $budgetCheck = validateFinanceBudgetLimit($pdo, $budgetRequestId, $total_amount);
+        if (!$budgetCheck['valid']) {
+            throw new RuntimeException($budgetCheck['message']);
+        }
+
+        // Determine multi-step approval tier
+        $needsSuperAdmin = requiresSuperAdminApproval($pdo, $total_amount);
+        $approvalTier = $needsSuperAdmin ? 'executive_super_admin' : 'standard';
+        $driverPg = in_array(strtolower((string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME)), ['pgsql', 'postgres', 'postgresql'], true);
+        $needsExecSql = $driverPg ? ($needsSuperAdmin ? 'TRUE' : 'FALSE') : ($needsSuperAdmin ? '1' : '0');
+
+        $stmt = $pdo->prepare("UPDATE purchase_orders SET subtotal = ?, tax_amount = ?, total_amount = ?, budget_request_id = ?, approval_tier = ?, requires_super_admin = {$needsExecSql} WHERE id = ?");
+        $stmt->execute([$subtotal, $tax_amount, $total_amount, $budgetRequestId, $approvalTier, $po_id]);
         
         $pdo->commit();
         
-        logAudit($_SESSION['user_id'], 'create_po', 'purchase_order', "Created PO: $po_number [$currency] using payment method: $payment_method");
-        $_SESSION['success'] = "Purchase Order $po_number created successfully ($currency " . number_format($total_amount, 2) . ")!";
+        logAudit($_SESSION['user_id'], 'create_po', 'purchase_order', "Created PO: $po_number [$currency] (Tier: $approvalTier, BudgetID: " . ($budgetRequestId ?: 'none') . ")");
+        createNotification(
+            $pdo,
+            $needsSuperAdmin ? "Executive Approval Needed: {$po_number}" : "New PO Pending Approval: {$po_number}",
+            "PO {$po_number} ({$currency} " . number_format($total_amount, 2) . ") created" . ($needsSuperAdmin ? " — exceeds ₱" . number_format($poApprovalThreshold, 2) . " threshold and requires Super Admin sign-off." : " and is awaiting approval."),
+            'approval_request',
+            $needsSuperAdmin ? 'warning' : 'info',
+            'purchase-orders.php?action=view&id=' . $po_id,
+            null,
+            $needsSuperAdmin ? 'super_admin' : 'admin',
+            null,
+            true
+        );
+        $_SESSION['success'] = "Purchase Order $po_number created successfully ($currency " . number_format($total_amount, 2) . ")" . ($needsSuperAdmin ? " — Routed to Super Admin for high-value sign-off!" : "!");
         header('Location: purchase-orders.php');
         exit();
     } catch (Throwable $e) {
@@ -431,18 +461,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'update_status') {
     
     try {
         $pdo->beginTransaction();
-        $poLookup = $pdo->prepare("SELECT status, warehouse_id, po_number FROM purchase_orders WHERE id = ?");
+        $poLookup = $pdo->prepare("SELECT status, warehouse_id, po_number, total_amount, budget_request_id FROM purchase_orders WHERE id = ?");
         $poLookup->execute([$id]);
         $existingPO = $poLookup->fetch(PDO::FETCH_ASSOC);
         if (!$existingPO) throw new RuntimeException('Purchase order not found.');
         if ($status === 'received') throw new RuntimeException('Use the receiving workflow to record quantities and inspection results.');
 
+        if ($status === 'approved') {
+            $poAmount = (float)($existingPO['total_amount'] ?? 0);
+            $authCheck = evaluateApprovalAuthority($pdo, $poAmount, (string)($_SESSION['role'] ?? ''));
+            if (!$authCheck['allowed']) {
+                createNotification(
+                    $pdo,
+                    "Super Admin Sign-Off Required: {$existingPO['po_number']}",
+                    $authCheck['reason'],
+                    'approval_request',
+                    'warning',
+                    'purchase-orders.php?action=view&id=' . $id,
+                    null,
+                    'super_admin',
+                    null,
+                    true
+                );
+                throw new RuntimeException($authCheck['reason'] . ' A notification has been sent to Super Admin.');
+            }
+            if (!empty($existingPO['budget_request_id'])) {
+                $bCheck = validateFinanceBudgetLimit($pdo, (int)$existingPO['budget_request_id'], $poAmount, $id);
+                if (!$bCheck['valid']) {
+                    throw new RuntimeException($bCheck['message']);
+                }
+            }
+        }
+
         $stmt = $pdo->prepare("UPDATE purchase_orders SET status = ?, notes = ? WHERE id = ?");
         $stmt->execute([$status, $notes, $id]);
         
         if ($status === 'approved') {
-            $stmt = $pdo->prepare("UPDATE purchase_orders SET approval_status = 'approved', approved_by = ? WHERE id = ?");
-            $stmt->execute([$_SESSION['user_id'], $id]);
+            $isExecSignoff = strtolower((string)($_SESSION['role'] ?? '')) === 'super_admin' && requiresSuperAdminApproval($pdo, (float)($existingPO['total_amount'] ?? 0));
+            if ($isExecSignoff) {
+                $stmt = $pdo->prepare("UPDATE purchase_orders SET approval_status = 'approved', approved_by = ?, super_admin_approved_by = ?, super_admin_approved_at = CURRENT_TIMESTAMP WHERE id = ?");
+                $stmt->execute([$_SESSION['user_id'], $_SESSION['user_id'], $id]);
+            } else {
+                $stmt = $pdo->prepare("UPDATE purchase_orders SET approval_status = 'approved', approved_by = ? WHERE id = ?");
+                $stmt->execute([$_SESSION['user_id'], $id]);
+            }
         } elseif ($status === 'rejected') {
             $stmt = $pdo->prepare("UPDATE purchase_orders SET approval_status = 'rejected' WHERE id = ?");
             $stmt->execute([$id]);
@@ -625,13 +687,31 @@ try {
         $params[] = $dateTo;
     }
     
-    $query .= " ORDER BY $sortField $sortOrder";
+    $itemsPerPage = isset($_GET['per_page']) ? (int)$_GET['per_page'] : 10;
+    if ($itemsPerPage < 1 || $itemsPerPage > 100) {
+        $itemsPerPage = 10;
+    }
+
+    $countStmt = $pdo->prepare("SELECT COUNT(*) FROM (" . $query . ") AS po_count_sub");
+    $countStmt->execute($params);
+    $totalItems = (int)$countStmt->fetchColumn();
+    $totalPages = max(1, (int)ceil($totalItems / $itemsPerPage));
+    $pageNum = isset($_GET['page']) ? (int)$_GET['page'] : 1;
+    $pageNum = (int)max(1, min($pageNum, $totalPages));
+    $offset = ($pageNum - 1) * $itemsPerPage;
+
+    $query .= " ORDER BY $sortField $sortOrder LIMIT " . (int)$itemsPerPage . " OFFSET " . (int)$offset;
     
     $stmt = $pdo->prepare($query);
     $stmt->execute($params);
     $pos = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
     $pos = [];
+    $totalItems = 0;
+    $totalPages = 1;
+    $pageNum = 1;
+    $itemsPerPage = 10;
+    $offset = 0;
     $error = "Error fetching POs: " . $e->getMessage();
 }
 
@@ -639,32 +719,22 @@ try {
 // GET STATS
 // ============================================
 try {
+    $driverPgStats = in_array(strtolower((string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME)), ['pgsql', 'postgres', 'postgresql'], true);
+    $notArchPoStats = $driverPgStats ? 'is_archived = FALSE' : 'is_archived = 0';
     $stmt = $pdo->query("SELECT 
         COUNT(*) as total,
         SUM(CASE WHEN status IN ('pending', 'approved') THEN 1 ELSE 0 END) as pending,
         SUM(CASE WHEN status = 'received' THEN 1 ELSE 0 END) as received,
         SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as completed,
         SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
-        FROM purchase_orders WHERE is_archived = 0");
+        FROM purchase_orders WHERE {$notArchPoStats}");
     $poStats = $stmt->fetch(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
     $poStats = ['total' => 0, 'pending' => 0, 'received' => 0, 'completed' => 0, 'cancelled' => 0];
 }
 
-// Pagination
-$itemsPerPage = isset($_GET['per_page']) ? (int)$_GET['per_page'] : 10;
-if ($itemsPerPage < 1) {
-    $itemsPerPage = 10;
-}
-$totalItems = count($pos);
-$totalPages = (int)ceil($totalItems / $itemsPerPage);
-if ($totalPages < 1) {
-    $totalPages = 1;
-}
-$pageNum = isset($_GET['page']) ? (int)$_GET['page'] : 1;
-$pageNum = (int)max(1, min($pageNum, $totalPages));
-$offset = ($pageNum - 1) * $itemsPerPage;
-$paginatedPos = array_slice($pos, $offset, $itemsPerPage);
+// Server-side paginated rows
+$paginatedPos = $pos;
 ?>
 <!DOCTYPE html>
 <html lang="en" data-theme="<?php echo $theme; ?>">
@@ -1355,6 +1425,9 @@ $paginatedPos = array_slice($pos, $offset, $itemsPerPage);
                     </div>
                 </div>
                 <div class="top-bar-actions">
+                    <button type="button" onclick="openTsQrScanner('purchase_orders')" class="btn btn-outline" style="border-color:#7C3AED;color:#7C3AED;" title="Scan Product QR / Barcode to Receive PO">
+                        <i class="fas fa-camera"></i> Scan to Receive
+                    </button>
                     <a href="purchase-orders.php?action=create" class="btn btn-primary">
                         <i class="fas fa-plus"></i> Create PO
                     </a>
@@ -1957,6 +2030,22 @@ $paginatedPos = array_slice($pos, $offset, $itemsPerPage);
                     <label>Payment Terms</label>
                     <input type="text" name="terms" placeholder="e.g., due on receipt, Net 30">
                 </div>
+
+                <div class="form-group">
+                    <label>Approved Finance Budget Allocation <span style="font-size:11px;color:var(--secondary-text);font-weight:400;">(Budget Enforcement — optional)</span></label>
+                    <select name="budget_request_id">
+                        <option value="">— No specific Finance budget linked —</option>
+                        <?php foreach ($approvedFinanceBudgets as $fb): ?>
+                        <option value="<?php echo (int)$fb['id']; ?>">
+                            <?php echo htmlspecialchars($fb['request_code'] . ' — ' . $fb['title'] . ' (Remaining: ₱' . number_format((float)$fb['remaining_amount'], 2) . ' / ₱' . number_format((float)$fb['amount_requested'], 2) . ')'); ?>
+                        </option>
+                        <?php endforeach; ?>
+                    </select>
+                    <small style="display:block;margin-top:4px;color:var(--secondary-text);font-size:11.5px;">
+                        <i class="fas fa-shield-alt" style="color:var(--primary);"></i>
+                        Multi-Step Policy: Orders above <strong>₱<?php echo number_format($poApprovalThreshold, 2); ?></strong> automatically require <strong>Super Admin</strong> second-tier sign-off.
+                    </small>
+                </div>
                 
                 <h4 style="margin: 15px 0 10px;">Items</h4>
                 <div id="itemsContainer">
@@ -2504,5 +2593,6 @@ $paginatedPos = array_slice($pos, $offset, $itemsPerPage);
             }
         });
     </script>
+    <?php $qrScannerMode = 'purchase_orders'; include __DIR__ . '/../includes/qr_scanner_modal.php'; ?>
 </body>
 </html>

@@ -523,13 +523,17 @@ $currentPage = basename($_SERVER['PHP_SELF']);
                     <?php endif;
                 } catch (Exception $e) {}
                 ?>
+            </a>
             <a href="settings.php" class="nav-item <?php echo $currentPage === 'settings.php' ? 'active' : ''; ?>">
                 <i class="fas fa-cog"></i> Settings
             </a>
-            <a href="security.php" class="nav-item <?php echo $currentPage === 'security.php' ? 'active' : ''; ?>">
-                <i class="fas fa-shield-alt"></i> Account Security & 2FA
-            </a>
             <?php endif; ?>
+            <a href="profile.php" class="nav-item <?php echo $currentPage === 'profile.php' ? 'active' : ''; ?>">
+                <i class="fas fa-user-circle"></i> My Profile
+            </a>
+            <a href="security.php" class="nav-item <?php echo $currentPage === 'security.php' ? 'active' : ''; ?>">
+                <i class="fas fa-shield-alt"></i> Account Security &amp; 2FA
+            </a>
             <a href="../logout.php" class="nav-item" onclick="return confirm('Are you sure you want to logout?');">
                 <i class="fas fa-sign-out-alt"></i> Logout
             </a>
@@ -1507,6 +1511,8 @@ $currentPage = basename($_SERVER['PHP_SELF']);
 </script>
 
 <?php
+// Global Command Bar (Ctrl+K Global Search, Unified Export, Notification Bell, Profile)
+include_once __DIR__ . '/global_topbar.php';
 // Universal Minimalist Modal (Replaces browser "localhost says" dialogs)
 include_once __DIR__ . '/modal.php';
 ?>

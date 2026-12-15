@@ -1,6 +1,8 @@
 <?php
 // forgot-password.php
 require_once __DIR__ . '/config/database.php';
+require_once __DIR__ . '/includes/mailer.php';
+require_once __DIR__ . '/includes/notifications.php';
 
 if (isLoggedIn()) {
     header('Location: admin/dashboard.php');
@@ -32,12 +34,16 @@ if ($step === 'request' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $error = 'Please enter a valid email address';
     } else {
-        $stmt = $pdo->prepare("SELECT id, full_name, email, role FROM users WHERE email = ? AND is_active = 1 AND is_archived = 0");
+        $driver = strtolower((string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
+        $activeCond = in_array($driver, ['pgsql', 'postgres', 'postgresql'], true)
+            ? 'is_active = TRUE AND is_archived = FALSE'
+            : 'is_active = 1 AND is_archived = 0';
+        $stmt = $pdo->prepare("SELECT id, full_name, email, role FROM users WHERE LOWER(email) = LOWER(?) AND {$activeCond}");
         $stmt->execute([$email]);
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
         
         if ($user) {
-            if ($user['role'] === 'admin') {
+            if (in_array(strtolower((string)$user['role']), ['admin', 'super_admin'], true)) {
                 $token = bin2hex(random_bytes(32));
                 $expires = date('Y-m-d H:i:s', strtotime('+1 hour'));
                 
@@ -45,11 +51,18 @@ if ($step === 'request' && $_SERVER['REQUEST_METHOD'] === 'POST') {
                 $_SESSION['reset_email'] = $email;
                 $_SESSION['reset_expires'] = $expires;
                 
-                $success = 'Password reset link has been sent to your email. Please check your inbox.';
-                logAudit($user['id'], 'password_reset_request', 'auth', "Admin password reset requested for: $email");
-                
-                $resetLink = 'http://' . $_SERVER['HTTP_HOST'] . '/forgot-password.php?step=reset&token=' . $token;
-                $showResetLink = true;
+                $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+                $resetLink = $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'localhost') . '/forgot-password.php?step=reset&token=' . $token;
+                $mailBody = "<p>Hello " . htmlspecialchars((string)$user['full_name']) . ",</p>"
+                    . "<p>A password reset was requested for your Tour-Sphere account. Click the link below within 1 hour:</p>"
+                    . "<p><a href=\"" . htmlspecialchars($resetLink) . "\">Reset Password</a></p>"
+                    . "<p>If you did not request this reset, you can safely ignore this message.</p>";
+                $mailRes = sendTransactionalEmail((string)$user['email'], 'Tour-Sphere Password Reset Request', $mailBody);
+                createNotification($pdo, 'Password Reset Requested', "A password reset link was dispatched to {$user['email']} via {$mailRes['driver']}.", 'security', 'warning', 'security.php', (int)$user['id'], null, null, false);
+
+                $success = 'Password reset instructions have been dispatched to your email address.';
+                logAudit($user['id'], 'password_reset_request', 'auth', "Admin password reset requested for: $email (driver: {$mailRes['driver']})");
+                $showResetLink = false;
             } else {
                 $error = 'Only administrators can reset passwords. Please contact your system administrator.';
                 logAudit(null, 'password_reset_denied', 'auth', "Non-admin user attempted password reset: $email");

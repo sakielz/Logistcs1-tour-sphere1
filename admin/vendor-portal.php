@@ -4,6 +4,7 @@
 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/notifications.php';
 
 requireAuth(['supplier']);
 
@@ -87,7 +88,9 @@ try {
 // Fetch active suppliers list for vendor switcher / dropdown
 $suppliersList = [];
 try {
-    $sStmt = $pdo->query("SELECT id, supplier_code, company_name, email, phone, rating FROM suppliers WHERE is_archived = 0 AND status = 'active' ORDER BY company_name ASC");
+    $driverPg = in_array(strtolower((string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME)), ['pgsql', 'postgres', 'postgresql'], true);
+    $notArchSql = $driverPg ? 'is_archived = FALSE' : 'is_archived = 0';
+    $sStmt = $pdo->query("SELECT id, supplier_code, company_name, email, phone, rating FROM suppliers WHERE {$notArchSql} AND status = 'active' ORDER BY company_name ASC");
     $suppliersList = $sStmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (Throwable $e) {}
 
@@ -174,6 +177,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'submit_quote') {
         ]);
 
         logAudit($currentUserId, 'submit_vendor_bid', 'bidding', "Vendor '$vendorName' bid ₱" . number_format($quotedPrice, 2) . " for needed supply '$itemName' (Tender #$tenderId)");
+        createNotification(
+            $pdo,
+            "New Supplier Bid: {$itemName}",
+            "{$vendorName} submitted a bid of PHP " . number_format($quotedPrice, 2) . " for {$itemName} (Tender #{$tenderId}).",
+            'supplier_bid',
+            'success',
+            'bidding.php',
+            null,
+            'procurement_officer',
+            null,
+            true
+        );
         $_SESSION['success'] = "🎉 Your bid of <strong>₱" . number_format($quotedPrice, 2) . "</strong> for <strong>" . htmlspecialchars($itemName) . "</strong> was submitted successfully! It is now actively visible in Freight Bidding (bidding.php).";
         header('Location: dashboard.php#my-quotes');
         exit();
@@ -181,6 +196,195 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'submit_quote') {
         $error = "Error submitting bid: " . $e->getMessage();
     }
 }
+
+// ── Handle Action: Upload Supplier Invoice & Delivery Receipt for 3-Way Match ──
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'upload_po_docs') {
+    $poId = (int)($_POST['po_id'] ?? 0);
+    $invoiceRef = trim((string)($_POST['vendor_invoice_ref'] ?? ''));
+    $drRef = trim((string)($_POST['delivery_receipt_ref'] ?? ''));
+    $matchNotes = trim((string)($_POST['supplier_notes'] ?? ''));
+
+    try {
+        if ($poId <= 0) {
+            throw new RuntimeException('Invalid Purchase Order selected.');
+        }
+        if ($invoiceRef === '' && $drRef === '') {
+            throw new RuntimeException('Please provide at least a Vendor Invoice Reference or Delivery Receipt Reference.');
+        }
+
+        $poStmt = $pdo->prepare("SELECT id, po_number, supplier_id FROM purchase_orders WHERE id = ? LIMIT 1");
+        $poStmt->execute([$poId]);
+        $poRec = $poStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$poRec) {
+            throw new RuntimeException('Purchase Order not found.');
+        }
+        if ($currentSupplier && !empty($poRec['supplier_id']) && (int)$poRec['supplier_id'] !== (int)$currentSupplier['id']) {
+            throw new RuntimeException('Access denied: this Purchase Order belongs to another supplier.');
+        }
+
+        $uploadDir = dirname(__DIR__) . '/uploads/documents';
+        if (!is_dir($uploadDir)) {
+            @mkdir($uploadDir, 0775, true);
+        }
+
+        $saveDocFile = static function (string $fieldName, string $prefix) use ($uploadDir): ?string {
+            if (empty($_FILES[$fieldName]['name']) || ($_FILES[$fieldName]['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+                return null;
+            }
+            $ext = strtolower(pathinfo((string)$_FILES[$fieldName]['name'], PATHINFO_EXTENSION));
+            if (!in_array($ext, ['pdf', 'png', 'jpg', 'jpeg', 'webp'], true)) {
+                throw new RuntimeException('Allowed file formats: PDF, PNG, JPG, WEBP.');
+            }
+            if ((int)($_FILES[$fieldName]['size'] ?? 0) > 8 * 1024 * 1024) {
+                throw new RuntimeException('File size exceeds 8MB limit.');
+            }
+            $fname = $prefix . '_' . date('Ymd_His') . '_' . bin2hex(random_bytes(3)) . '.' . $ext;
+            $dest = $uploadDir . '/' . $fname;
+            if (!move_uploaded_file($_FILES[$fieldName]['tmp_name'], $dest)) {
+                throw new RuntimeException('Failed to save uploaded document.');
+            }
+            return 'uploads/documents/' . $fname;
+        };
+
+        $invPath = $saveDocFile('invoice_file', 'inv_po' . $poId);
+        $drPath = $saveDocFile('dr_file', 'dr_po' . $poId);
+
+        $updateFields = ["updated_at = CURRENT_TIMESTAMP", "supplier_submitted_at = CURRENT_TIMESTAMP"];
+        $updateParams = [];
+        if ($invoiceRef !== '') {
+            $updateFields[] = "vendor_invoice_ref = ?";
+            $updateParams[] = $invoiceRef;
+        }
+        if ($drRef !== '') {
+            $updateFields[] = "delivery_receipt_ref = ?";
+            $updateParams[] = $drRef;
+        }
+        if ($invPath !== null) {
+            $updateFields[] = "supplier_invoice_file = ?";
+            $updateParams[] = $invPath;
+        }
+        if ($drPath !== null) {
+            $updateFields[] = "supplier_dr_file = ?";
+            $updateParams[] = $drPath;
+        }
+        if ($matchNotes !== '') {
+            $updateFields[] = "three_way_matching_notes = ?";
+            $updateParams[] = $matchNotes;
+        }
+        $updateParams[] = $poId;
+
+        $pdo->prepare("UPDATE purchase_orders SET " . implode(', ', $updateFields) . " WHERE id = ?")->execute($updateParams);
+
+        // Also register uploaded files in documents table for DTRS visibility
+        if ($invPath !== null) {
+            $docNum = 'INV-' . date('Ymd') . '-' . strtoupper(substr(uniqid(), -4));
+            $pdo->prepare("INSERT INTO documents (document_number, document_type, title, description, file_path, file_url, related_module, reference_type, related_id, status, verification_status, is_archived, created_by, uploaded_by) VALUES (?, 'invoice', ?, ?, ?, ?, 'purchase_orders', 'purchase_orders', ?, 'pending', 'pending', FALSE, ?, ?)")
+                ->execute([$docNum, "Supplier Invoice {$invoiceRef} ({$poRec['po_number']})", $matchNotes ?: 'Uploaded via Supplier Portal for 3-way matching', $invPath, '/' . $invPath, $poId, $currentUserId, $currentUserId]);
+        }
+        if ($drPath !== null) {
+            $docNum = 'DR-' . date('Ymd') . '-' . strtoupper(substr(uniqid(), -4));
+            $pdo->prepare("INSERT INTO documents (document_number, document_type, title, description, file_path, file_url, related_module, reference_type, related_id, status, verification_status, is_archived, created_by, uploaded_by) VALUES (?, 'packing_list', ?, ?, ?, ?, 'purchase_orders', 'purchase_orders', ?, 'pending', 'pending', FALSE, ?, ?)")
+                ->execute([$docNum, "Delivery Receipt {$drRef} ({$poRec['po_number']})", $matchNotes ?: 'Uploaded via Supplier Portal for 3-way matching', $drPath, '/' . $drPath, $poId, $currentUserId, $currentUserId]);
+        }
+
+        logAudit($currentUserId, 'supplier_upload_3way_docs', 'purchase_orders', "Supplier uploaded 3-way match docs for {$poRec['po_number']} (Invoice: {$invoiceRef}, DR: {$drRef})");
+        createNotification(
+            $pdo,
+            "3-Way Match Docs Uploaded: {$poRec['po_number']}",
+            "Supplier submitted Invoice ({$invoiceRef}) / DR ({$drRef}) for {$poRec['po_number']}. Ready for procurement verification.",
+            'three_way_match',
+            'info',
+            'purchase-orders.php?action=view&id=' . $poId,
+            null,
+            'procurement_officer',
+            null,
+            true
+        );
+
+        $_SESSION['success'] = "Documents & references submitted for <strong>" . htmlspecialchars((string)$poRec['po_number']) . "</strong>! Procurement has been notified for 3-way matching.";
+        header('Location: dashboard.php#my-pos');
+        exit();
+    } catch (Throwable $e) {
+        $error = "Error submitting PO documents: " . $e->getMessage();
+    }
+}
+
+// ── Handle Action: Update Shipment Status & Tracking Number ──────────────────
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'update_shipment') {
+    $shipmentDbId = (int)($_POST['shipment_db_id'] ?? 0);
+    $trackingNumber = trim((string)($_POST['tracking_number'] ?? ''));
+    $newStatus = trim((string)($_POST['shipment_status'] ?? 'in_transit'));
+    $shipNotes = trim((string)($_POST['shipment_notes'] ?? ''));
+
+    try {
+        if (!in_array($newStatus, ['pending', 'in_transit', 'delayed', 'delivered'], true)) {
+            throw new RuntimeException('Invalid shipment status selected.');
+        }
+        $shStmt = $pdo->prepare("SELECT s.id, s.shipment_id, s.po_id, po.supplier_id FROM shipments s LEFT JOIN purchase_orders po ON po.id = s.po_id WHERE s.id = ? LIMIT 1");
+        $shStmt->execute([$shipmentDbId]);
+        $shRec = $shStmt->fetch(PDO::FETCH_ASSOC);
+        if (!$shRec) {
+            throw new RuntimeException('Shipment not found.');
+        }
+        if ($currentSupplier && !empty($shRec['supplier_id']) && (int)$shRec['supplier_id'] !== (int)$currentSupplier['id']) {
+            throw new RuntimeException('Access denied: this shipment belongs to another supplier.');
+        }
+
+        $actualArrivalSql = $newStatus === 'delivered' ? ', actual_arrival = COALESCE(actual_arrival, CURRENT_TIMESTAMP)' : '';
+        $pdo->prepare("
+            UPDATE shipments
+            SET tracking_number = COALESCE(NULLIF(?, ''), tracking_number),
+                status = ?,
+                notes = CASE WHEN ? <> '' THEN ? ELSE notes END,
+                last_supplier_update_at = CURRENT_TIMESTAMP,
+                updated_by_supplier_id = ?,
+                updated_at = CURRENT_TIMESTAMP
+                {$actualArrivalSql}
+            WHERE id = ?
+        ")->execute([$trackingNumber, $newStatus, $shipNotes, $shipNotes, $currentSupplier['id'] ?? null, $shipmentDbId]);
+
+        logAudit($currentUserId, 'supplier_update_shipment', 'shipments', "Supplier updated {$shRec['shipment_id']} status to {$newStatus} (Tracking: {$trackingNumber})");
+        createNotification(
+            $pdo,
+            "Shipment Updated: {$shRec['shipment_id']}",
+            "Supplier updated shipment {$shRec['shipment_id']} to " . strtoupper(str_replace('_', ' ', $newStatus)) . ($trackingNumber ? " (Tracking: {$trackingNumber})" : '') . ".",
+            'shipment_update',
+            $newStatus === 'delayed' ? 'warning' : 'info',
+            'shipments.php?action=view&id=' . $shipmentDbId,
+            null,
+            'admin',
+            null,
+            false
+        );
+
+        $_SESSION['success'] = "Shipment <strong>" . htmlspecialchars((string)$shRec['shipment_id']) . "</strong> updated to <strong>" . htmlspecialchars(ucfirst(str_replace('_', ' ', $newStatus))) . "</strong>.";
+        header('Location: dashboard.php#my-shipments');
+        exit();
+    } catch (Throwable $e) {
+        $error = "Error updating shipment: " . $e->getMessage();
+    }
+}
+
+// Fetch Supplier's Awarded Purchase Orders & Linked Shipments
+$supplierPos = [];
+$supplierShipments = [];
+try {
+    $driverPg = in_array(strtolower((string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME)), ['pgsql', 'postgres', 'postgresql'], true);
+    $notArchSql = $driverPg ? 'is_archived = FALSE' : 'is_archived = 0';
+    if ($currentSupplier && !empty($currentSupplier['id'])) {
+        $poListStmt = $pdo->prepare("SELECT po.*, s.company_name AS supplier_name FROM purchase_orders po LEFT JOIN suppliers s ON s.id = po.supplier_id WHERE po.{$notArchSql} AND po.supplier_id = ? ORDER BY po.id DESC LIMIT 20");
+        $poListStmt->execute([(int)$currentSupplier['id']]);
+        $supplierPos = $poListStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        $shListStmt = $pdo->prepare("SELECT sh.*, po.po_number FROM shipments sh LEFT JOIN purchase_orders po ON po.id = sh.po_id WHERE sh.{$notArchSql} AND (po.supplier_id = ? OR LOWER(COALESCE(sh.carrier, '')) = LOWER(?)) ORDER BY sh.id DESC LIMIT 20");
+        $shListStmt->execute([(int)$currentSupplier['id'], (string)$currentSupplier['company_name']]);
+        $supplierShipments = $shListStmt->fetchAll(PDO::FETCH_ASSOC);
+    } else {
+        // Fallback for supplier accounts not yet mapped by email to a specific suppliers row
+        $supplierPos = $pdo->query("SELECT po.*, s.company_name AS supplier_name FROM purchase_orders po LEFT JOIN suppliers s ON s.id = po.supplier_id WHERE po.{$notArchSql} AND po.status IN ('approved', 'shipped', 'received', 'completed') ORDER BY po.id DESC LIMIT 15")->fetchAll(PDO::FETCH_ASSOC);
+        $supplierShipments = $pdo->query("SELECT sh.*, po.po_number FROM shipments sh LEFT JOIN purchase_orders po ON po.id = sh.po_id WHERE sh.{$notArchSql} ORDER BY sh.id DESC LIMIT 15")->fetchAll(PDO::FETCH_ASSOC);
+    }
+} catch (Throwable $e) {}
 
 // ── Defined Core Categories ──────────────────────────────────────────────────
 $targetCategories = [
@@ -1322,7 +1526,182 @@ $activeTab = strtolower(trim($_GET['category'] ?? 'all'));
                     </div>
                 <?php endif; ?>
             </div>
+
+            <!-- ===== MY AWARDED PURCHASE ORDERS & 3-WAY MATCH UPLOADS ===== -->
+            <div class="quotes-section" id="my-pos" style="margin-top:26px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
+                    <div>
+                        <h3 style="margin:0;font-size:17px;font-weight:700;display:flex;align-items:center;gap:8px;">
+                            <i class="fas fa-file-invoice" style="color:var(--primary);"></i>
+                            My Awarded Purchase Orders &amp; 3-Way Match Documents
+                        </h3>
+                        <p style="margin:3px 0 0;font-size:12px;color:var(--secondary-text);">View awarded POs and upload your Vendor Invoice &amp; Delivery Receipt for procurement 3-way matching.</p>
+                    </div>
+                    <span class="role-badge"><?php echo count($supplierPos); ?> Purchase Orders</span>
+                </div>
+                <?php if (empty($supplierPos)): ?>
+                    <div style="text-align:center;padding:24px;color:var(--secondary-text);font-size:13px;">No awarded Purchase Orders assigned yet.</div>
+                <?php else: ?>
+                    <div style="overflow-x:auto;">
+                        <table class="quotes-table" style="width:100%;border-collapse:collapse;">
+                            <thead>
+                                <tr>
+                                    <th>PO Number</th>
+                                    <th>Order / Expected</th>
+                                    <th>Total Amount</th>
+                                    <th>Status</th>
+                                    <th>3-Way Match / Refs</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($supplierPos as $spo): ?>
+                                <tr>
+                                    <td><strong><?php echo htmlspecialchars((string)$spo['po_number']); ?></strong></td>
+                                    <td style="font-size:12px;"><?php echo htmlspecialchars((string)($spo['order_date'] ?? '—')); ?> &rarr; <?php echo htmlspecialchars((string)($spo['expected_delivery'] ?? '—')); ?></td>
+                                    <td><strong>₱<?php echo number_format((float)$spo['total_amount'], 2); ?></strong></td>
+                                    <td><span style="padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;background:#EFF6FF;color:#1D4ED8;"><?php echo htmlspecialchars(ucfirst((string)$spo['status'])); ?></span></td>
+                                    <td style="font-size:11.5px;color:var(--secondary-text);">
+                                        <div>Match: <strong><?php echo htmlspecialchars(ucfirst((string)($spo['three_way_matching_status'] ?? 'pending'))); ?></strong></div>
+                                        <div>Inv: <?php echo htmlspecialchars((string)($spo['vendor_invoice_ref'] ?: '—')); ?> &bull; DR: <?php echo htmlspecialchars((string)($spo['delivery_receipt_ref'] ?: '—')); ?></div>
+                                    </td>
+                                    <td>
+                                        <button type="button" class="btn-quote" style="padding:6px 12px;font-size:12px;"
+                                            onclick="openPoDocsModal(<?php echo (int)$spo['id']; ?>, '<?php echo htmlspecialchars((string)$spo['po_number'], ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($spo['vendor_invoice_ref'] ?? ''), ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($spo['delivery_receipt_ref'] ?? ''), ENT_QUOTES); ?>')">
+                                            <i class="fas fa-upload"></i> Upload Invoice / DR
+                                        </button>
+                                    </td>
+                                </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php endif; ?>
+            </div>
+
+            <!-- ===== MY SHIPMENTS & TRACKING UPDATES ===== -->
+            <div class="quotes-section" id="my-shipments" style="margin-top:26px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
+                    <div>
+                        <h3 style="margin:0;font-size:17px;font-weight:700;display:flex;align-items:center;gap:8px;">
+                            <i class="fas fa-shipping-fast" style="color:#059669;"></i>
+                            My Shipments &amp; Live Tracking Updates
+                        </h3>
+                        <p style="margin:3px 0 0;font-size:12px;color:var(--secondary-text);">Update waybill tracking numbers and live transit statuses directly for Tour-Sphere Logistics.</p>
+                    </div>
+                    <span class="role-badge"><?php echo count($supplierShipments); ?> Shipments</span>
+                </div>
+                <?php if (empty($supplierShipments)): ?>
+                    <div style="text-align:center;padding:24px;color:var(--secondary-text);font-size:13px;">No shipments linked to your account yet.</div>
+                <?php else: ?>
+                    <div style="overflow-x:auto;">
+                        <table class="quotes-table" style="width:100%;border-collapse:collapse;">
+                            <thead>
+                                <tr>
+                                    <th>Shipment / PO</th>
+                                    <th>Tracking #</th>
+                                    <th>Route</th>
+                                    <th>Status</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <?php foreach ($supplierShipments as $ssh): ?>
+                                <tr>
+                                    <td>
+                                        <strong><?php echo htmlspecialchars((string)$ssh['shipment_id']); ?></strong>
+                                        <?php if (!empty($ssh['po_number'])): ?><div style="font-size:11px;color:var(--secondary-text);"><?php echo htmlspecialchars((string)$ssh['po_number']); ?></div><?php endif; ?>
+                                    </td>
+                                    <td><code><?php echo htmlspecialchars((string)($ssh['tracking_number'] ?: 'Pending')); ?></code></td>
+                                    <td style="font-size:12px;"><?php echo htmlspecialchars((string)($ssh['origin'] ?? '')); ?> &rarr; <?php echo htmlspecialchars((string)($ssh['destination'] ?? '')); ?></td>
+                                    <td><span style="padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;background:#ECFDF5;color:#065F46;"><?php echo htmlspecialchars(ucfirst(str_replace('_', ' ', (string)$ssh['status']))); ?></span></td>
+                                    <td>
+                                        <button type="button" class="btn-quote" style="padding:6px 12px;font-size:12px;background:#059669;"
+                                            onclick="openShipmentUpdateModal(<?php echo (int)$ssh['id']; ?>, '<?php echo htmlspecialchars((string)$ssh['shipment_id'], ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($ssh['tracking_number'] ?? ''), ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)$ssh['status'], ENT_QUOTES); ?>', '<?php echo htmlspecialchars((string)($ssh['notes'] ?? ''), ENT_QUOTES); ?>')">
+                                            <i class="fas fa-edit"></i> Update Tracking
+                                        </button>
+                                    </td>
+                                </tr>
+                                <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                <?php endif; ?>
+            </div>
         </main>
+    </div>
+
+    <!-- ===== UPLOAD PO INVOICE / DR MODAL ===== -->
+    <div id="poDocsModalOverlay" class="modal-overlay" style="display:none;">
+        <div class="modal-body" style="max-width:500px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+                <h3 style="margin:0;font-size:16px;"><i class="fas fa-file-upload" style="color:var(--primary);"></i> Upload Invoice &amp; Delivery Receipt</h3>
+                <button type="button" onclick="document.getElementById('poDocsModalOverlay').style.display='none'" style="background:none;border:none;font-size:20px;cursor:pointer;">&times;</button>
+            </div>
+            <p style="font-size:12px;color:var(--secondary-text);margin:0 0 14px;">Purchase Order: <strong id="poDocsPoLabel"></strong></p>
+            <form method="POST" action="dashboard.php?action=upload_po_docs" enctype="multipart/form-data">
+                <input type="hidden" name="po_id" id="poDocsPoId">
+                <div class="form-group">
+                    <label>Vendor Invoice Reference #</label>
+                    <input type="text" name="vendor_invoice_ref" id="poDocsInvRef" placeholder="e.g., INV-2026-8841">
+                </div>
+                <div class="form-group">
+                    <label>Upload Invoice File (PDF / Image, max 8MB)</label>
+                    <input type="file" name="invoice_file" accept=".pdf,.png,.jpg,.jpeg,.webp">
+                </div>
+                <div class="form-group">
+                    <label>Delivery Receipt (DR) Reference #</label>
+                    <input type="text" name="delivery_receipt_ref" id="poDocsDrRef" placeholder="e.g., DR-2026-4412">
+                </div>
+                <div class="form-group">
+                    <label>Upload Delivery Receipt File (PDF / Image, max 8MB)</label>
+                    <input type="file" name="dr_file" accept=".pdf,.png,.jpg,.jpeg,.webp">
+                </div>
+                <div class="form-group">
+                    <label>Notes for 3-Way Match Verification</label>
+                    <textarea name="supplier_notes" rows="2" placeholder="Optional billing or delivery notes..."></textarea>
+                </div>
+                <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+                    <button type="button" class="btn btn-outline" onclick="document.getElementById('poDocsModalOverlay').style.display='none'">Cancel</button>
+                    <button type="submit" class="btn-quote"><i class="fas fa-check"></i> Submit Documents</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- ===== UPDATE SHIPMENT TRACKING MODAL ===== -->
+    <div id="shipmentUpdateModalOverlay" class="modal-overlay" style="display:none;">
+        <div class="modal-body" style="max-width:480px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+                <h3 style="margin:0;font-size:16px;"><i class="fas fa-truck" style="color:#059669;"></i> Update Shipment Status</h3>
+                <button type="button" onclick="document.getElementById('shipmentUpdateModalOverlay').style.display='none'" style="background:none;border:none;font-size:20px;cursor:pointer;">&times;</button>
+            </div>
+            <p style="font-size:12px;color:var(--secondary-text);margin:0 0 14px;">Shipment: <strong id="shipModalCode"></strong></p>
+            <form method="POST" action="dashboard.php?action=update_shipment">
+                <input type="hidden" name="shipment_db_id" id="shipModalId">
+                <div class="form-group">
+                    <label>Tracking / Waybill Number *</label>
+                    <input type="text" name="tracking_number" id="shipModalTracking" required placeholder="e.g., FCG-PH-998811">
+                </div>
+                <div class="form-group">
+                    <label>Current Transit Status *</label>
+                    <select name="shipment_status" id="shipModalStatus" required>
+                        <option value="pending">Pending Pickup</option>
+                        <option value="in_transit">In Transit</option>
+                        <option value="delayed">Delayed</option>
+                        <option value="delivered">Delivered</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Transit / POD Notes</label>
+                    <textarea name="shipment_notes" id="shipModalNotes" rows="2" placeholder="Current checkpoint, vessel name, or delivery receiver..."></textarea>
+                </div>
+                <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+                    <button type="button" class="btn btn-outline" onclick="document.getElementById('shipmentUpdateModalOverlay').style.display='none'">Cancel</button>
+                    <button type="submit" class="btn-quote" style="background:#059669;"><i class="fas fa-save"></i> Save Tracking Update</button>
+                </div>
+            </form>
+        </div>
     </div>
 
     <!-- ===== SUBMIT QUOTE MODAL ===== -->
@@ -1477,6 +1856,23 @@ $activeTab = strtolower(trim($_GET['category'] ?? 'all'));
                 closeQuoteModal();
             }
         });
+
+        function openPoDocsModal(poId, poNum, invRef, drRef) {
+            document.getElementById('poDocsPoId').value = poId;
+            document.getElementById('poDocsPoLabel').textContent = poNum;
+            document.getElementById('poDocsInvRef').value = invRef || '';
+            document.getElementById('poDocsDrRef').value = drRef || '';
+            document.getElementById('poDocsModalOverlay').style.display = 'flex';
+        }
+
+        function openShipmentUpdateModal(shId, shCode, tracking, status, notes) {
+            document.getElementById('shipModalId').value = shId;
+            document.getElementById('shipModalCode').textContent = shCode;
+            document.getElementById('shipModalTracking').value = tracking || '';
+            document.getElementById('shipModalStatus').value = status || 'in_transit';
+            document.getElementById('shipModalNotes').value = notes || '';
+            document.getElementById('shipmentUpdateModalOverlay').style.display = 'flex';
+        }
     </script>
 </body>
 </html>

@@ -24,16 +24,8 @@ if [ ! -f /var/www/html/.env ]; then
     cp /var/www/html/.env.example /var/www/html/.env
 fi
 
-# Laravel bootstrap — non-fatal so Apache always starts.
-php artisan config:clear --quiet || true
-php artisan route:clear --quiet || true
-php artisan view:clear --quiet || true
-
-php artisan config:cache --quiet || true
-php artisan route:cache --quiet || true
-
-# Run migrations (non-fatal — DB may not be reachable yet on very first deploy).
-php artisan migrate --force --quiet || true
+# Run centralized versioned ERP migrations once at startup (non-fatal so Apache always boots).
+php /var/www/html/database/migrate.php || true
 
 # Execute Apache in foreground.
 exec "$@"

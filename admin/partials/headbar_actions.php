@@ -19,6 +19,9 @@
         <div style="padding: 10px 16px; border-bottom: 1px solid rgba(255,255,255,0.08); font-size: 11px; color: #94a3b8;">
             Signed in as <strong style="color: #38bdf8; display: block; font-size: 12px; margin-top: 2px;"><?php echo htmlspecialchars($_SESSION['username'] ?? 'User'); ?></strong>
         </div>
+        <a href="profile.php" style="display: flex; align-items: center; gap: 10px; padding: 10px 16px; font-size: 12px; color: #f1f5f9; text-decoration: none; transition: background 0.15s;" onmouseover="this.style.background='rgba(56,189,248,0.15)'" onmouseout="this.style.background='transparent'">
+            <i class="fas fa-user-circle" style="color: #38bdf8; width: 16px;"></i> My Profile
+        </a>
         <a href="security.php" style="display: flex; align-items: center; gap: 10px; padding: 10px 16px; font-size: 12px; color: #f1f5f9; text-decoration: none; transition: background 0.15s;" onmouseover="this.style.background='rgba(56,189,248,0.15)'" onmouseout="this.style.background='transparent'">
             <i class="fas fa-shield-alt" style="color: #38bdf8; width: 16px;"></i> Account Security & 2FA
         </a>

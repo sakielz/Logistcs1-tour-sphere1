@@ -40,7 +40,24 @@ if (!empty($userFilter)) {
     $params[] = $userFilter;
 }
 
-$query .= " ORDER BY al.created_at DESC";
+$logsPerPage = max(10, min(100, (int)($_GET['per_page'] ?? 25)));
+$logsPage = max(1, (int)($_GET['page'] ?? 1));
+
+$countQuery = "SELECT COUNT(*) FROM audit_logs al WHERE DATE(al.created_at) BETWEEN ? AND ?";
+if (!empty($moduleFilter)) {
+    $countQuery .= " AND al.module = ?";
+}
+if (!empty($userFilter)) {
+    $countQuery .= " AND al.user_id = ?";
+}
+$countStmt = $pdo->prepare($countQuery);
+$countStmt->execute($params);
+$totalLogsCount = (int)$countStmt->fetchColumn();
+$logsTotalPages = max(1, (int)ceil($totalLogsCount / $logsPerPage));
+$logsPage = min($logsPage, $logsTotalPages);
+$logsOffset = ($logsPage - 1) * $logsPerPage;
+
+$query .= " ORDER BY al.created_at DESC LIMIT " . (int)$logsPerPage . " OFFSET " . (int)$logsOffset;
 
 $stmt = $pdo->prepare($query);
 $stmt->execute($params);
@@ -1104,6 +1121,7 @@ $stats = $stmt->fetch(PDO::FETCH_ASSOC);
                         </tbody>
                     </table>
                 </div>
+                <?php echo renderPaginationBar($totalLogsCount, $logsPage, $logsPerPage); ?>
             </div>
         </main>
     </div>

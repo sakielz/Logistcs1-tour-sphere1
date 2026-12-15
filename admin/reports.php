@@ -1251,7 +1251,7 @@ try {
                         <i class="fas fa-robot"></i> AI Daily Narrative
                     </button>
                     
-                    <a href="logout.php" class="btn btn-outline">
+                    <a href="../logout.php" class="btn btn-outline">
                         <i class="fas fa-sign-out-alt"></i> Logout
                     </a>
                 </div>

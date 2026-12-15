@@ -1865,6 +1865,9 @@ $stats = $stmt->fetch(PDO::FETCH_ASSOC);
                     <p>Inventory transaction history and audit trail</p>
                 </div>
                 <div class="top-bar-actions">
+                    <button type="button" onclick="openTsQrScanner('stock_movements')" class="btn btn-outline" style="border-color:#7C3AED;color:#7C3AED;" title="Scan Product QR or Barcode">
+                        <i class="fas fa-camera"></i> Scan QR / Barcode
+                    </button>
                     <a href="stock-movements.php?action=adjust" class="btn btn-primary">
                         <i class="fas fa-plus"></i> Record Movement
                     </a>
@@ -2674,5 +2677,6 @@ $stats = $stmt->fetch(PDO::FETCH_ASSOC);
             }
         });
     </script>
+    <?php $qrScannerMode = 'stock_movements'; include __DIR__ . '/../includes/qr_scanner_modal.php'; ?>
 </body>
 </html>

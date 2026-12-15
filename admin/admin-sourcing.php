@@ -35,7 +35,9 @@ try {
 // ── Fetch active warehouses for destination selection ───────────────────────
 $warehouses = [];
 try {
-    $wStmt = $pdo->query("SELECT id, name, warehouse_code, city FROM warehouses WHERE is_archived = 0 AND status = 'active' ORDER BY name ASC");
+    $driverPgW = in_array(strtolower((string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME)), ['pgsql', 'postgres', 'postgresql'], true);
+    $wNotArch = $driverPgW ? 'is_archived = FALSE' : 'is_archived = 0';
+    $wStmt = $pdo->query("SELECT id, name, warehouse_code, location FROM warehouses WHERE {$wNotArch} AND status = 'active' ORDER BY name ASC");
     $warehouses = $wStmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (Throwable $e) {}
 
@@ -107,6 +109,7 @@ if (($_GET['action'] ?? '') === 'close' && !empty($_GET['id'])) {
         $pdo->prepare("UPDATE bidding_tenders SET status = 'closed', updated_at = CURRENT_TIMESTAMP WHERE id = ?")->execute([$id]);
         $_SESSION['success'] = "Supply solicitation closed successfully.";
         header('Location: admin-sourcing.php');
+        exit();
     } catch (Throwable $e) {
         $error = 'Error closing solicitation: ' . $e->getMessage();
     }

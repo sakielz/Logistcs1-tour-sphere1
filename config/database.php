@@ -1048,7 +1048,11 @@ try {
             }
         }
 
-        initializePostgresDatabase($pdo);
+        $skipRequestDdl = !defined('TOURSPHERE_RUNNING_MIGRATIONS')
+            && (getenv('SKIP_REQUEST_DDL') === '1' || is_file($rootDir . '/storage/framework/migrations.applied'));
+        if (!$skipRequestDdl) {
+            initializePostgresDatabase($pdo);
+        }
     } else {
         $dsnPort = !empty($port) ? $port : '3306';
         $dsn = 'mysql:host=' . $host . ';port=' . $dsnPort . ';dbname=' . $dbName . ';charset=utf8mb4';
@@ -1081,7 +1085,7 @@ try {
     }
 }
 
-if ($pdo instanceof PDO) {
+if ($pdo instanceof PDO && (defined('TOURSPHERE_RUNNING_MIGRATIONS') || !(getenv('SKIP_REQUEST_DDL') === '1' || is_file($rootDir . '/storage/framework/migrations.applied')))) {
     $databaseDriver = strtolower($pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
 
     $tableExists = function(PDO $p, string $tbl) use ($databaseDriver): bool {

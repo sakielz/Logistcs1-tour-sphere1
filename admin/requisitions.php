@@ -2,6 +2,8 @@
 // admin/requisitions.php
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/approval_policy.php';
+require_once __DIR__ . '/../includes/notifications.php';
 
 requireAuth(['admin','procurement_officer','employer']);
 
@@ -282,6 +284,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'update_status') {
     
     try {
         $pdo->beginTransaction();
+
+        if ($status === 'approved') {
+            $prCheckStmt = $pdo->prepare("SELECT * FROM purchase_requisitions WHERE id = ?");
+            $prCheckStmt->execute([$id]);
+            $prCheck = $prCheckStmt->fetch(PDO::FETCH_ASSOC);
+            if ($prCheck) {
+                $prAmount = (float)($prCheck['estimated_total'] ?? ($prCheck['estimated_cost'] ?? 0));
+                $authCheck = evaluateApprovalAuthority($pdo, $prAmount, (string)($_SESSION['role'] ?? ''));
+                if (!$authCheck['allowed']) {
+                    createNotification(
+                        $pdo,
+                        "Super Admin Sign-Off Needed: {$prCheck['pr_number']}",
+                        $authCheck['reason'],
+                        'approval_request',
+                        'warning',
+                        'requisitions.php?action=view&id=' . $id,
+                        null,
+                        'super_admin',
+                        null,
+                        true
+                    );
+                    throw new RuntimeException($authCheck['reason'] . ' Super Admin has been notified.');
+                }
+                if (!empty($prCheck['budget_request_id'])) {
+                    $bCheck = validateFinanceBudgetLimit($pdo, (int)$prCheck['budget_request_id'], $prAmount);
+                    if (!$bCheck['valid']) {
+                        throw new RuntimeException($bCheck['message']);
+                    }
+                }
+            }
+        }
         
         $stmt = $pdo->prepare("UPDATE purchase_requisitions SET status = ?, review_notes = ? WHERE id = ?");
         $stmt->execute([$status, $review_notes, $id]);
@@ -330,8 +363,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'update_status') {
         $_SESSION['success'] = "Requisition status updated successfully!";
         header('Location: requisitions.php');
         exit();
-    } catch (PDOException $e) {
-        $pdo->rollBack();
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
         $error = "Error updating requisition: " . $e->getMessage();
     }
 }

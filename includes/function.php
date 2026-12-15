@@ -196,7 +196,7 @@ function generateRandomString($length = 32) {
 /**
  * Start the session when helper functions are loaded.
  */
-if (session_status() === PHP_SESSION_NONE) {
+if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
     session_start();
 }
 
@@ -727,4 +727,63 @@ function appRedirect($url) {
 function getCurrentURL() {
     $protocol = isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https' : 'http';
     return $protocol . '://' . $_SERVER['HTTP_HOST'] . $_SERVER['REQUEST_URI'];
+}
+
+/**
+ * Render a reusable server-side pagination bar preserving current query parameters.
+ */
+if (!function_exists('renderPaginationBar')) {
+    function renderPaginationBar(int $totalItems, int $currentPage, int $perPage = 15, string $pageParam = 'page'): string {
+        $perPage = max(5, min(100, $perPage));
+        $totalPages = max(1, (int)ceil($totalItems / $perPage));
+        $currentPage = max(1, min($totalPages, $currentPage));
+        $from = $totalItems > 0 ? (($currentPage - 1) * $perPage) + 1 : 0;
+        $to = min($totalItems, $currentPage * $perPage);
+
+        $baseParams = $_GET;
+        unset($baseParams[$pageParam]);
+
+        $buildUrl = static function (int $p, ?int $pp = null) use ($baseParams, $pageParam): string {
+            $q = $baseParams;
+            $q[$pageParam] = $p;
+            if ($pp !== null) {
+                $q['per_page'] = $pp;
+                $q[$pageParam] = 1;
+            }
+            return '?' . htmlspecialchars(http_build_query($q), ENT_QUOTES, 'UTF-8');
+        };
+
+        $html = '<div class="ts-pagination-bar" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 18px;border-top:1px solid var(--border);font-size:12.5px;color:var(--secondary-text);">';
+        $html .= '<div>Showing <strong>' . number_format($from) . '&ndash;' . number_format($to) . '</strong> of <strong>' . number_format($totalItems) . '</strong> records (Page ' . $currentPage . ' of ' . $totalPages . ')</div>';
+        $html .= '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">';
+
+        // Per-page quick links
+        $html .= '<span style="margin-right:6px;">Rows: ';
+        foreach ([10, 25, 50] as $opt) {
+            $activeStyle = $perPage === $opt ? 'font-weight:700;color:var(--primary);text-decoration:underline;' : 'color:var(--secondary-text);text-decoration:none;';
+            $html .= '<a href="' . $buildUrl(1, $opt) . '" style="margin:0 3px;' . $activeStyle . '">' . $opt . '</a>';
+        }
+        $html .= '</span>';
+
+        if ($currentPage > 1) {
+            $html .= '<a href="' . $buildUrl($currentPage - 1) . '" class="btn btn-outline btn-sm" style="padding:4px 10px;">&laquo; Prev</a>';
+        }
+
+        $startP = max(1, $currentPage - 2);
+        $endP = min($totalPages, $currentPage + 2);
+        for ($p = $startP; $p <= $endP; $p++) {
+            if ($p === $currentPage) {
+                $html .= '<span class="btn btn-primary btn-sm" style="padding:4px 10px;pointer-events:none;">' . $p . '</span>';
+            } else {
+                $html .= '<a href="' . $buildUrl($p) . '" class="btn btn-outline btn-sm" style="padding:4px 10px;">' . $p . '</a>';
+            }
+        }
+
+        if ($currentPage < $totalPages) {
+            $html .= '<a href="' . $buildUrl($currentPage + 1) . '" class="btn btn-outline btn-sm" style="padding:4px 10px;">Next &raquo;</a>';
+        }
+
+        $html .= '</div></div>';
+        return $html;
+    }
 }

@@ -467,13 +467,32 @@ try {
         $params[] = $dateTo;
     }
     
-    $query .= " ORDER BY $sortField $sortOrder";
+    $itemsPerPage = isset($_GET['per_page']) ? (int)$_GET['per_page'] : 10;
+    $allowedPerPage = [5, 10, 25, 50, 100];
+    if (!in_array($itemsPerPage, $allowedPerPage, true)) {
+        $itemsPerPage = 10;
+    }
+
+    $countStmt = $pdo->prepare("SELECT COUNT(*) FROM (" . $query . ") AS doc_count_sub");
+    $countStmt->execute($params);
+    $totalItems = (int)$countStmt->fetchColumn();
+    $totalPages = max(1, (int)ceil($totalItems / $itemsPerPage));
+    $currentPage = isset($_GET['page']) ? (int)$_GET['page'] : 1;
+    $currentPage = (int)max(1, min($currentPage, $totalPages));
+    $offset = ($currentPage - 1) * $itemsPerPage;
+
+    $query .= " ORDER BY $sortField $sortOrder LIMIT " . (int)$itemsPerPage . " OFFSET " . (int)$offset;
     
     $stmt = $pdo->prepare($query);
     $stmt->execute($params);
     $documents = $stmt->fetchAll(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
     $documents = [];
+    $totalItems = 0;
+    $totalPages = 1;
+    $currentPage = 1;
+    $itemsPerPage = 10;
+    $offset = 0;
     $error = "Error fetching documents: " . $e->getMessage();
 }
 
@@ -481,6 +500,8 @@ try {
 // GET STATS
 // ============================================
 try {
+    $driverPgDocs = in_array(strtolower((string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME)), ['pgsql', 'postgres', 'postgresql'], true);
+    $notArchDocs = $driverPgDocs ? 'is_archived = FALSE' : 'is_archived = 0';
     $stmt = $pdo->query("SELECT 
         COUNT(*) as total,
         SUM(CASE WHEN document_type = 'bol' THEN 1 ELSE 0 END) as bol,
@@ -489,7 +510,7 @@ try {
         SUM(CASE WHEN document_type = 'customs' THEN 1 ELSE 0 END) as customs,
         SUM(CASE WHEN document_type = 'certificate' THEN 1 ELSE 0 END) as certificate,
         SUM(CASE WHEN document_type = 'contract' THEN 1 ELSE 0 END) as contract
-        FROM documents WHERE is_archived = 0");
+        FROM documents WHERE {$notArchDocs}");
     $docStats = $stmt->fetch(PDO::FETCH_ASSOC);
 } catch (PDOException $e) {
     $docStats = ['total' => 0, 'bol' => 0, 'packing_list' => 0, 'invoice' => 0, 'customs' => 0, 'certificate' => 0, 'contract' => 0];
@@ -498,18 +519,8 @@ try {
 // Get modules for filter
 $modules = ['shipments' => 'Shipments', 'purchase_orders' => 'Purchase Orders', 'suppliers' => 'Suppliers', 'products' => 'Products', 'requisitions' => 'Requisitions', 'stock_movements' => 'Stock Movements', 'inventory_incidents' => 'Inventory Incidents', 'reports' => 'Reports'];
 
-// Pagination
-$itemsPerPage = isset($_GET['per_page']) ? (int)$_GET['per_page'] : 10;
-$allowedPerPage = [5, 10, 25, 50, 100];
-if (!in_array($itemsPerPage, $allowedPerPage, true)) {
-    $itemsPerPage = 10;
-}
-$totalItems = count($documents);
-$totalPages = max(1, (int)ceil($totalItems / $itemsPerPage));
-$currentPage = isset($_GET['page']) ? (int)$_GET['page'] : 1;
-$currentPage = (int)max(1, min((int)$currentPage, (int)$totalPages));
-$offset = ($currentPage - 1) * $itemsPerPage;
-$paginatedDocuments = array_slice($documents, $offset, $itemsPerPage);
+// Server-side paginated rows
+$paginatedDocuments = $documents;
 
 // Get theme setting
 $theme = 'light';
