@@ -4,7 +4,6 @@
 node_modules
 vendor
 laravel-app
-app
 routes
 bootstrap
 resources

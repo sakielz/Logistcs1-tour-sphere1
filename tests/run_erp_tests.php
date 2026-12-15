@@ -243,6 +243,10 @@ tsAssert(str_contains($sbContent, 'profile.php') && str_contains($sbContent, 'gl
 $epContent = file_get_contents($root . '/docker-entrypoint.sh');
 tsAssert(str_contains($epContent, 'database/migrate.php') && !str_contains($epContent, 'php artisan'), 'docker-entrypoint.sh runs database/migrate.php instead of unused Laravel artisan');
 
+$diLines = array_map('trim', file($root . '/.dockerignore', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: []);
+tsAssert(!in_array('app', $diLines, true), '.dockerignore keeps app/ (required for app/Services/TotpService.php)');
+tsAssert(is_file($root . '/app/Services/TotpService.php'), 'app/Services/TotpService.php exists for login.php and security.php');
+
 echo "\n==============================================================\n";
 echo "TEST SUMMARY: {$passed} passed, {$failed} failed\n";
 echo "==============================================================\n";
